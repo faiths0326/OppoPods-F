@@ -15,6 +15,8 @@ import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import moe.chenxy.oppopods.ui.components.AppearanceCard
 
+private const val OPPOPODS_F_REPOSITORY_URL = "https://github.com/faiths0326/OppoPods-F"
+
 private fun Context.openUrl(url: String) {
     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
         if (this@openUrl !is Activity) {
@@ -43,6 +45,11 @@ fun AboutPage(
     ) {
         item {
             AppearanceCard {
+                BasicComponent(
+                    title = "OppoPods-F",
+                    summary = OPPOPODS_F_REPOSITORY_URL,
+                    onClick = { context.openUrl(OPPOPODS_F_REPOSITORY_URL) },
+                )
                 BasicComponent(
                     title = "OppoPods-Enhanced",
                     summary = "https://github.com/1812z/OppoPods",
