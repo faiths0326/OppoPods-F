@@ -84,6 +84,7 @@
 
 - [HyperPods](https://github.com/Art-Chen/HyperPods) by Art_Chen — 原始项目
 - [Miuix](https://github.com/YuKongA/miuix) — HyperOS 风格 Compose UI 组件
+- [OPPOPods-Enhanced](https://github.com/1812z/OppoPods) - by 1812z
 - [OPPOPods](https://github.com/Leaf-lsgtky/OppoPods) - by Leaf-lsgtky
 - [OPPOLeaConnect](https://github.com/Leaf-lsgtky/OPPOLeaConnect) — LE Audio 连接、策略修复与双耳稳定性实现参考（GPL-3.0）
 
