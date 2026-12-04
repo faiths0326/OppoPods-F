@@ -79,7 +79,6 @@ import moe.chenxy.oppopods.ui.pages.ThemeSettingsPage
 import moe.chenxy.oppopods.ui.pages.BehaviorSettingsPage
 import moe.chenxy.oppopods.ui.pages.DeviceInterconnectionSettingsPage
 import moe.chenxy.oppopods.ui.pages.MiscellaneousSettingsPage
-import moe.chenxy.oppopods.ui.pages.SuperIslandSettingsPage
 import moe.chenxy.oppopods.ui.pages.FocusNotificationSettingsPage
 import moe.chenxy.oppopods.ui.pages.BlurEffectSettingsPage
 import moe.chenxy.oppopods.ui.pages.WallpaperSettingsPage
@@ -118,8 +117,6 @@ sealed interface Screen : NavKey {
     @Serializable
     data object MiscellaneousSettings : Screen
     @Serializable
-    data object SuperIslandSettings : Screen
-    @Serializable
     data object FocusNotificationSettings : Screen
     @Serializable
     data class ConnectionPopupSettings(val startAtAppearance: Boolean = false) : Screen
@@ -143,7 +140,6 @@ sealed interface Screen : NavKey {
     data object RfcommDebug : Screen
 }
 
-private const val LE_AUDIO_ADDRESSES_PREF = "le_audio_classic_addresses"
 private const val ADDRESS_LOOKUP_WAIT_MS = 1_200L
 private const val STARTUP_CONNECTION_WAIT_MS = 8_000L
 
@@ -205,18 +201,18 @@ fun MainUI(
     val desktopIconHidden = remember { mutableStateOf(isLauncherIconHidden(context)) }
     val logLevel = remember { mutableStateOf(appConfig.logLevel) }
     val fakeDeviceId = remember { mutableStateOf(appConfig.fakeDeviceId) }
-    val islandMode = remember { mutableStateOf(appConfig.islandMode) }
+    val showConnectionBatteryIsland = remember { mutableStateOf(appConfig.showConnectionBatteryIsland) }
+    val temporaryBatteryIslandDuration = remember { mutableIntStateOf(appConfig.temporaryBatteryIslandDurationSeconds) }
     val focusNotification = remember { mutableStateOf(appConfig.focusNotification) }
     val focusNotificationQuickActions = remember { mutableStateOf(appConfig.focusNotificationQuickActions) }
     val forceHeadsetIcon = remember { mutableStateOf(appConfig.forceHeadsetIcon) }
     val leAudioConfig = remember { mutableStateOf(appConfig.leAudio) }
-    val islandShowTimings = remember { mutableStateOf(appConfig.islandShowTimings) }
     val spatialAudioMode = remember { mutableStateOf(prefs.getInt("spatial_audio_mode", ConfigManager.SPATIAL_AUDIO_OFF)) }
     val eqPreset = remember { mutableStateOf(-1) }
     val eqDevicePresets = remember { mutableStateOf<List<EqDevicePreset>>(emptyList()) }
     val earphonePrefs = remember { mutableStateOf(PodImagePrefs.load(prefs)) }
     var earphoneAddresses by remember(prefs) {
-        mutableStateOf(EarphoneAddresses.decode(prefs.getStringSet(LE_AUDIO_ADDRESSES_PREF, emptySet()).orEmpty()))
+        mutableStateOf(EarphoneAddresses.decode(prefs.getStringSet(EarphoneAddresses.PREF_KEY, emptySet()).orEmpty()))
     }
     var waitingForAddresses by remember { mutableStateOf(true) }
     val visibleEarphones = remember(earphonePrefs.value, earphoneAddresses) {
@@ -271,7 +267,7 @@ fun MainUI(
     fun saveAddressRoles(updated: EarphoneAddresses) {
         if (updated != earphoneAddresses) {
             earphoneAddresses = updated
-            prefs.edit().putStringSet(LE_AUDIO_ADDRESSES_PREF, updated.encode()).apply()
+            prefs.edit().putStringSet(EarphoneAddresses.PREF_KEY, updated.encode()).apply()
         }
     }
 
@@ -972,7 +968,19 @@ fun MainUI(
                 onOpenRfcommDebug = { backStack.openScreen(Screen.Main, Screen.RfcommDebug) },
                 onOpenConnectionPopup = { backStack.openScreen(Screen.Main, Screen.ConnectionPopupSettings()) },
                 onOpenFocusNotification = { backStack.openScreen(Screen.Main, Screen.FocusNotificationSettings) },
-                onOpenSuperIsland = { backStack.openScreen(Screen.Main, Screen.SuperIslandSettings) },
+                showConnectionBatteryIsland = showConnectionBatteryIsland.value,
+                onShowConnectionBatteryIslandChange = {
+                    showConnectionBatteryIsland.value = it
+                    ConfigManager.updateShowConnectionBatteryIsland(prefs, xposedService, it)
+                    broadcastConfigChanged(context, "com.android.bluetooth")
+                    broadcastConfigChanged(context, "com.xiaomi.bluetooth")
+                },
+                temporaryBatteryIslandDurationSeconds = temporaryBatteryIslandDuration.intValue,
+                onTemporaryBatteryIslandDurationChange = { seconds ->
+                    temporaryBatteryIslandDuration.intValue = seconds
+                    ConfigManager.updateTemporaryBatteryIslandDuration(prefs, xposedService, seconds)
+                    broadcastConfigChanged(context, "com.xiaomi.bluetooth")
+                },
                 onOpenDeviceInterconnection = { backStack.openScreen(Screen.Main, Screen.DeviceInterconnectionSettings) },
                 onOpenBehavior = { backStack.openScreen(Screen.Main, Screen.BehaviorSettings) },
                 onOpenMiscellaneous = { backStack.openScreen(Screen.Main, Screen.MiscellaneousSettings) },
@@ -1044,24 +1052,6 @@ fun MainUI(
                 useSpatialSoundLabel = displayCapabilities.spatialSoundSwitchSupported,
                 onOpenPopupAppearance = { backStack.openScreen(Screen.FocusNotificationSettings, Screen.ConnectionPopupSettings(startAtAppearance = true)) },
                 onBack = { backStack.closeScreen(Screen.FocusNotificationSettings) },
-            )
-        }
-        entry<Screen.SuperIslandSettings> {
-            SuperIslandSettingsPage(
-                islandMode = islandMode,
-                onIslandModeChange = {
-                    islandMode.value = it
-                    ConfigManager.updateIslandMode(prefs, xposedService, it)
-                    broadcastConfigChanged(context, "com.android.bluetooth")
-                    broadcastConfigChanged(context, "com.xiaomi.bluetooth")
-                },
-                islandShowTimings = islandShowTimings,
-                onIslandShowTimingsChange = {
-                    islandShowTimings.value = it
-                    ConfigManager.updateIslandShowTimings(prefs, xposedService, it)
-                    broadcastConfigChanged(context, "com.android.bluetooth")
-                },
-                onBack = { backStack.closeScreen(Screen.SuperIslandSettings) },
             )
         }
         entry<Screen.DeviceInterconnectionSettings> {

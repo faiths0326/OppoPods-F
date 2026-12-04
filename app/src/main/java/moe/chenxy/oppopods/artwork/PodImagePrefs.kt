@@ -284,6 +284,9 @@ object PodImagePrefs {
             deleteArtworkFile(oldPath, dir)
         }
         if (clearModel) deleteArtworkFile(existing?.modelArtwork?.path, dir)
+        if (updated.boxImagePath != existing?.boxImagePath) {
+            runCatching { context.contentResolver.notifyChange(settingsDetailArtworkUri, null, 0) }
+        }
         return saved
     }
 

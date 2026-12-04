@@ -159,61 +159,6 @@ internal fun FocusNotificationSettingsPage(
 }
 
 @Composable
-internal fun SuperIslandSettingsPage(
-    islandMode: MutableState<Int>,
-    onIslandModeChange: (Int) -> Unit,
-    islandShowTimings: MutableState<Set<Int>>,
-    onIslandShowTimingsChange: (Set<Int>) -> Unit,
-    onBack: () -> Unit,
-) {
-    val islandModeValues = listOf(ConfigManager.ISLAND_MODE_NONE, ConfigManager.ISLAND_MODE_OFFICIAL, ConfigManager.ISLAND_MODE_MODULE)
-    val islandModeOptions = listOf(
-        stringResource(R.string.island_mode_none),
-        stringResource(R.string.island_mode_official),
-        stringResource(R.string.island_mode_module),
-    )
-    val islandShowTimingOptions = listOf(
-        ConfigManager.ISLAND_SHOW_TIMING_CONNECTED to stringResource(R.string.island_show_timing_connected),
-        ConfigManager.ISLAND_SHOW_TIMING_WEARING to stringResource(R.string.island_show_timing_wearing),
-        ConfigManager.ISLAND_SHOW_TIMING_REMOVED to stringResource(R.string.island_show_timing_removed),
-        ConfigManager.ISLAND_SHOW_TIMING_IN_CASE to stringResource(R.string.island_show_timing_in_case),
-    )
-    val islandShowTimingItems = islandShowTimingOptions.map { (value, text) ->
-        DropdownItem(
-            text = text,
-            selected = value in islandShowTimings.value,
-            onClick = {
-                val selected = islandShowTimings.value
-                onIslandShowTimingsChange(
-                    if (value in selected) selected - value else selected + value
-                )
-            },
-        )
-    }
-
-    AppearancePage(title = stringResource(R.string.island_mode), onBack = onBack) {
-        item {
-            AppearanceCard {
-                AppearanceDropdown(
-                    title = stringResource(R.string.island_mode),
-                    summary = stringResource(R.string.island_mode_summary),
-                    items = islandModeOptions,
-                    selectedIndex = islandModeValues.indexOf(islandMode.value).coerceAtLeast(0),
-                    onSelectedIndexChange = { onIslandModeChange(islandModeValues[it]) }
-                )
-                if (islandMode.value == ConfigManager.ISLAND_MODE_MODULE) {
-                    AppearanceMultiDropdown(
-                        title = stringResource(R.string.island_show_timing),
-                        summary = stringResource(R.string.island_show_timing_summary),
-                        items = islandShowTimingItems,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 internal fun DeviceInterconnectionSettingsPage(
     milinkCardFeatures: MutableState<Set<Int>>,
     onMilinkCardFeaturesChange: (Set<Int>) -> Unit,

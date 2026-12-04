@@ -15,7 +15,6 @@ import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.os.Looper
 import com.xzakota.hyper.notification.focus.FocusNotification
-import moe.chenxy.oppopods.utils.FocusIslandUtil
 import moe.chenxy.oppopods.artwork.PodImageLoader
 import moe.chenxy.oppopods.utils.SystemApisUtils
 import moe.chenxy.oppopods.utils.SystemApisUtils.cancelAsUser
@@ -26,7 +25,6 @@ import moe.chenxy.oppopods.utils.miuiStrongToast.data.OppoPodsAction
 import moe.chenxy.oppopods.R
 import moe.chenxy.oppopods.pods.RfcommController
 import moe.chenxy.oppopods.pods.detectDeviceCapabilities
-import moe.chenxy.oppopods.utils.miuiStrongToast.MiuiStrongToastUtil
 
 @SuppressLint("MissingPermission")
 object MiBluetoothToastHook : HookContext() {
@@ -35,15 +33,8 @@ object MiBluetoothToastHook : HookContext() {
     // 通过接收 ACTION_PODS_ANC_CHANGED 广播与 RfcommController 保持同步
     private var localAncMode = 1
     private var notificationReceiverRegistered = false
-    private var lastOfficialIslandShape: Triple<Boolean, Boolean, Boolean>? = null
 
     override fun onHook() {
-
-        // 焦点通知总开关：关闭后不再创建/刷新通知，并撤掉已显示的通知
-        if (!ConfigManager.focusNotification()) {
-            Log.d("OppoPods", "focus notification disabled, skip MiBluetoothToastHook")
-            return
-        }
 
         fun deleteIntent(context: Context, bluetoothDevice: BluetoothDevice): PendingIntent? {
             val intent = Intent("com.android.bluetooth.headset.notification.cancle")
@@ -126,10 +117,9 @@ object MiBluetoothToastHook : HookContext() {
                 )
                 val focusExtras = FocusNotification.buildV3 {
                     val logo = createPicture("key_headset", headsetIcon)
-                    enableFloat = true
+                    enableFloat = false
                     ticker = alias ?: ""
                     updatable = true
-//                    tickerPic = logo
 
                     iconTextInfo {
                         animIconInfo{
@@ -139,27 +129,6 @@ object MiBluetoothToastHook : HookContext() {
                         title = alias ?: ""
                         content = contentText
                     }
-
-                    island {
-                        islandProperty = 1
-                        bigIslandArea {
-                            imageTextInfoLeft {
-                                type = 1
-                                picInfo {
-                                    type = 1
-                                    pic = logo
-                                }
-                            }
-                            imageTextInfoRight {
-                                type = 2
-                                textInfo {
-                                    title = alias ?: ""
-                                    content = contentText
-                                }
-                            }
-                        }
-                    }
-
 
                     if (showQuickActions) {
                         val ancCycleIntent = Intent(OppoPodsAction.ACTION_CYCLE_ANC).apply {
@@ -252,7 +221,6 @@ object MiBluetoothToastHook : HookContext() {
             }
         }
 
-
         fun registerNotificationReceiver(context: Context) {
             if (notificationReceiverRegistered) return
             var lastNotification: Pair<BluetoothDevice, BatteryParams>? = null
@@ -260,17 +228,17 @@ object MiBluetoothToastHook : HookContext() {
             val broadcastReceiver = object : BroadcastReceiver() {
                         override fun onReceive(p0: Context?, p1: Intent?) {
                             if (p1?.action == "chen.action.oppopods.sendstrongtoast") {
-                                val batteryParams = p1.getParcelableExtra("batteryParams", BatteryParams::class.java)!!
-                                when (ConfigManager.islandMode()) {
-                                    ConfigManager.ISLAND_MODE_MODULE -> {
-                                        val address = p1.getStringExtra("address").orEmpty()
-                                        FocusIslandUtil.showBatteryIsland(context, prefs, batteryParams, address)
-                                    }
-                                    ConfigManager.ISLAND_MODE_OFFICIAL -> {
-                                        MiuiStrongToastUtil.showOfficialConnectToast(context, batteryParams)
-                                        lastOfficialIslandShape = batteryShape(batteryParams)
-                                    }
-                                }
+                                val config = ConfigManager.current()
+                                if (!config.showConnectionBatteryIsland) return
+                                val batteryParams = p1.getParcelableExtra("batteryParams", BatteryParams::class.java) ?: return
+                                ConnectionBatteryIsland.show(
+                                    context = context,
+                                    prefs = prefs,
+                                    batteryParams = batteryParams,
+                                    address = p1.getStringExtra("address").orEmpty(),
+                                    durationSeconds = config.temporaryBatteryIslandDurationSeconds,
+                                    deviceName = p1.getStringExtra("deviceName"),
+                                )
                             } else if (p1?.action == "chen.action.oppopods.updatepodsnotification") {
                                 val batteryParams = p1.getParcelableExtra<BatteryParams>("batteryParams", BatteryParams::class.java)
                                 val device = p1.getParcelableExtra("device", BluetoothDevice::class.java)
@@ -281,18 +249,16 @@ object MiBluetoothToastHook : HookContext() {
                                     return
                                 }
                                 if (device == null || batteryParams == null) return
-                                if (config.islandMode == ConfigManager.ISLAND_MODE_OFFICIAL) {
-                                    val shape = batteryShape(batteryParams)
-                                    if (lastOfficialIslandShape == null || shape != lastOfficialIslandShape) {
-                                        MiuiStrongToastUtil.showOfficialConnectToast(context, batteryParams)
-                                    }
-                                    lastOfficialIslandShape = shape
-                                }
                                 lastNotification = device to batteryParams
                                 lastQuickActions = config.focusNotificationQuickActions
                                 createPodsNotification(device, context, batteryParams, lastQuickActions)
                             } else if (p1?.action == OppoPodsAction.ACTION_CONFIG_CHANGED) {
                                 val config = ConfigManager.refreshFromPrefs(prefs)
+                                if (!config.showConnectionBatteryIsland) ConnectionBatteryIsland.cancel(context)
+                                if (!config.focusNotification) {
+                                    lastNotification?.first?.let { cancelNotification(it, context) }
+                                    lastNotification = null
+                                }
                                 if (config.focusNotification && lastQuickActions != config.focusNotificationQuickActions) {
                                     lastQuickActions = config.focusNotificationQuickActions
                                     lastNotification?.let { (device, batteryParams) ->
@@ -303,8 +269,7 @@ object MiBluetoothToastHook : HookContext() {
                                 val device = p1.getParcelableExtra("device", BluetoothDevice::class.java) as BluetoothDevice
                                 cancelNotification(device, context)
                                 if (lastNotification?.first == device) lastNotification = null
-                                MiuiStrongToastUtil.hideOfficialToast(context)
-                                lastOfficialIslandShape = null
+                                ConnectionBatteryIsland.cancel(context)
                             } else if (p1?.action == OppoPodsAction.ACTION_PODS_ANC_CHANGED) {
                                 // 同步耳机实际 ANC 状态到本地缓存，确保下次循环切换时状态准确
                                 localAncMode = p1.getIntExtra("status", 1)
@@ -377,9 +342,4 @@ object MiBluetoothToastHook : HookContext() {
 
     private fun Int.floorMod(divisor: Int): Int = ((this % divisor) + divisor) % divisor
 
-    private fun batteryShape(battery: BatteryParams): Triple<Boolean, Boolean, Boolean> = Triple(
-        battery.left?.isConnected == true,
-        battery.right?.isConnected == true,
-        battery.case?.isConnected == true,
-    )
 }

@@ -5,13 +5,14 @@ import android.util.Log
 import io.github.libxposed.service.XposedService
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import org.json.JSONObject
 
 @Serializable
 data class AppConfig(
     val fakeDeviceId: String = ConfigManager.DEFAULT_FAKE_DEVICE_ID,
     val logLevel: Int = ConfigManager.LOG_LEVEL_BASIC,
-    val islandMode: Int = ConfigManager.ISLAND_MODE_OFFICIAL,
-    val islandShowTimings: Set<Int> = emptySet(),
+    val showConnectionBatteryIsland: Boolean = true,
+    val temporaryBatteryIslandDurationSeconds: Int = ConfigManager.DEFAULT_TEMPORARY_BATTERY_ISLAND_DURATION_SECONDS,
     val notificationClickAction: Int = ConfigManager.NOTIFICATION_CLICK_MODULE_POPUP,
     val moreClickAction: Int = ConfigManager.MORE_CLICK_MODULE,
     val milinkCardFeatures: Set<Int> = ConfigManager.DEFAULT_MILINK_CARD_FEATURES,
@@ -29,8 +30,10 @@ object ConfigManager {
     const val PREF_KEY_CONFIG_JSON = "config_json"
     const val PREF_KEY_FAKE_DEVICE_ID = "fake_device_id"
     const val PREF_KEY_LOG_LEVEL = "log_level"
-    const val PREF_KEY_ISLAND_MODE = "island_mode"
-    const val PREF_KEY_ISLAND_SHOW_TIMINGS = "island_show_timings"
+    const val PREF_KEY_SHOW_CONNECTION_BATTERY_ISLAND = "show_connection_battery_island"
+    private const val PREF_KEY_TEMPORARY_BATTERY_ISLAND_DURATION_SECONDS = "temporary_battery_island_duration_seconds"
+    private const val LEGACY_ISLAND_MODE = "island_mode"
+    private const val LEGACY_ISLAND_SHOW_TIMINGS = "island_show_timings"
     const val PREF_KEY_NOTIFICATION_CLICK_ACTION = "notification_click_action"
     const val PREF_KEY_MORE_CLICK_ACTION = "more_click_action"
     const val PREF_KEY_MILINK_CARD_FEATURES = "milink_card_features"
@@ -38,17 +41,12 @@ object ConfigManager {
     const val PREF_KEY_FOCUS_NOTIFICATION = "focus_notification"
     const val PREF_KEY_FORCE_HEADSET_ICON = "force_headset_icon"
     const val PREF_KEY_FOCUS_NOTIFICATION_QUICK_ACTIONS = "focus_notification_quick_actions"
+    const val DEFAULT_TEMPORARY_BATTERY_ISLAND_DURATION_SECONDS = 4
+    val TEMPORARY_BATTERY_ISLAND_DURATION_OPTIONS = listOf(1, 3, 4, 5, 10)
     const val DEFAULT_FAKE_DEVICE_ID = "01010607"
     const val LOG_LEVEL_OFF = 0
     const val LOG_LEVEL_BASIC = 1
     const val LOG_LEVEL_DEBUG = 2
-    const val ISLAND_MODE_NONE = 0
-    const val ISLAND_MODE_OFFICIAL = 1
-    const val ISLAND_MODE_MODULE = 2
-    const val ISLAND_SHOW_TIMING_CONNECTED = 0
-    const val ISLAND_SHOW_TIMING_WEARING = 1
-    const val ISLAND_SHOW_TIMING_REMOVED = 2
-    const val ISLAND_SHOW_TIMING_IN_CASE = 3
     const val NOTIFICATION_CLICK_MODULE_POPUP = 0
     const val NOTIFICATION_CLICK_SYSTEM_SETTINGS = 1
     const val NOTIFICATION_CLICK_HEYTAP = 2
@@ -90,9 +88,7 @@ object ConfigManager {
 
     fun logLevel(): Int = current().logLevel.coerceIn(LOG_LEVEL_OFF, LOG_LEVEL_DEBUG)
 
-    fun islandMode(): Int = current().islandMode.coerceIn(ISLAND_MODE_NONE, ISLAND_MODE_MODULE)
-
-    fun islandShowTimings(): Set<Int> = current().islandShowTimings.normalizedIslandShowTimings()
+    fun showConnectionBatteryIsland(): Boolean = current().showConnectionBatteryIsland
 
     fun notificationClickAction(): Int = current().notificationClickAction.coerceIn(NOTIFICATION_CLICK_MODULE_POPUP, NOTIFICATION_CLICK_HEYTAP)
 
@@ -123,14 +119,13 @@ object ConfigManager {
         save(prefs, service, config)
     }
 
-    fun updateIslandMode(prefs: SharedPreferences, service: XposedService?, islandMode: Int) {
-        val config = current().copy(islandMode = islandMode.coerceIn(ISLAND_MODE_NONE, ISLAND_MODE_MODULE))
-        save(prefs, service, config)
+    fun updateShowConnectionBatteryIsland(prefs: SharedPreferences, service: XposedService?, enabled: Boolean) {
+        save(prefs, service, current().copy(showConnectionBatteryIsland = enabled))
     }
 
-    fun updateIslandShowTimings(prefs: SharedPreferences, service: XposedService?, timings: Set<Int>) {
-        val config = current().copy(islandShowTimings = timings.normalizedIslandShowTimings())
-        save(prefs, service, config)
+    fun updateTemporaryBatteryIslandDuration(prefs: SharedPreferences, service: XposedService?, durationSeconds: Int) {
+        val seconds = normalizeTemporaryBatteryIslandDuration(durationSeconds)
+        save(prefs, service, current().copy(temporaryBatteryIslandDurationSeconds = seconds))
     }
 
     fun updateNotificationClickAction(prefs: SharedPreferences, service: XposedService?, action: Int) {
@@ -196,8 +191,10 @@ object ConfigManager {
             .putString(PREF_KEY_CONFIG_JSON, json.encodeToString(AppConfig.serializer(), config))
             .putString(PREF_KEY_FAKE_DEVICE_ID, config.fakeDeviceId)
             .putInt(PREF_KEY_LOG_LEVEL, config.logLevel)
-            .putInt(PREF_KEY_ISLAND_MODE, config.islandMode)
-            .putStringSet(PREF_KEY_ISLAND_SHOW_TIMINGS, config.islandShowTimings.map { it.toString() }.toSet())
+            .putBoolean(PREF_KEY_SHOW_CONNECTION_BATTERY_ISLAND, config.showConnectionBatteryIsland)
+            .putInt(PREF_KEY_TEMPORARY_BATTERY_ISLAND_DURATION_SECONDS, config.temporaryBatteryIslandDurationSeconds)
+            .remove(LEGACY_ISLAND_MODE)
+            .remove(LEGACY_ISLAND_SHOW_TIMINGS)
             .putInt(PREF_KEY_NOTIFICATION_CLICK_ACTION, config.notificationClickAction)
             .putInt(PREF_KEY_MORE_CLICK_ACTION, config.moreClickAction)
             .putStringSet(PREF_KEY_MILINK_CARD_FEATURES, config.milinkCardFeatures.map(Int::toString).toSet())
@@ -211,8 +208,6 @@ object ConfigManager {
     private fun readConfig(prefs: SharedPreferences, source: String): AppConfig {
         val directFakeDeviceId = prefs.getString(PREF_KEY_FAKE_DEVICE_ID, null)
         val directLogLevel = prefs.getInt(PREF_KEY_LOG_LEVEL, Int.MIN_VALUE)
-        val directIslandMode = prefs.getInt(PREF_KEY_ISLAND_MODE, Int.MIN_VALUE)
-        val directIslandShowTimings = prefs.getStringSet(PREF_KEY_ISLAND_SHOW_TIMINGS, null)?.mapNotNull { it.toIntOrNull() }?.toSet()
         val directNotificationClickAction = prefs.getInt(PREF_KEY_NOTIFICATION_CLICK_ACTION, Int.MIN_VALUE)
         val directMoreClickAction = prefs.getInt(PREF_KEY_MORE_CLICK_ACTION, Int.MIN_VALUE)
         val directMilinkCardFeatures = prefs.getStringSet(PREF_KEY_MILINK_CARD_FEATURES, null)
@@ -231,13 +226,24 @@ object ConfigManager {
         val config = raw?.let {
             runCatching { json.decodeFromString(AppConfig.serializer(), it) }.getOrNull()
         } ?: AppConfig()
+        val temporaryBatteryIslandDurationSeconds = normalizeTemporaryBatteryIslandDuration(
+            prefs.getInt(PREF_KEY_TEMPORARY_BATTERY_ISLAND_DURATION_SECONDS, config.temporaryBatteryIslandDurationSeconds),
+        )
+        val showConnectionBatteryIsland = if (prefs.contains(PREF_KEY_SHOW_CONNECTION_BATTERY_ISLAND)) {
+            prefs.getBoolean(PREF_KEY_SHOW_CONNECTION_BATTERY_ISLAND, true)
+        } else {
+            val legacyMode = prefs.getInt(LEGACY_ISLAND_MODE, -1).takeIf { it in 0..2 }
+                ?: raw?.let { runCatching { JSONObject(it).optInt("islandMode", -1) }.getOrNull() }
+                    ?.takeIf { it in 0..2 }
+            legacyMode?.let { it != 0 } ?: config.showConnectionBatteryIsland
+        }
         val migratedMoreClickAction = if (prefs.getBoolean("open_heytap", false)) MORE_CLICK_HEYTAP else config.moreClickAction
         if (!directFakeDeviceId.isNullOrBlank()) {
             return config.copy(
                 fakeDeviceId = directFakeDeviceId.normalizedFakeDeviceId(),
                 logLevel = directLogLevel.takeIf { it != Int.MIN_VALUE } ?: config.logLevel,
-                islandMode = directIslandMode.takeIf { it != Int.MIN_VALUE } ?: config.islandMode,
-                islandShowTimings = directIslandShowTimings ?: config.islandShowTimings,
+                showConnectionBatteryIsland = showConnectionBatteryIsland,
+                temporaryBatteryIslandDurationSeconds = temporaryBatteryIslandDurationSeconds,
                 notificationClickAction = directNotificationClickAction.takeIf { it != Int.MIN_VALUE } ?: config.notificationClickAction,
                 moreClickAction = directMoreClickAction.takeIf { it != Int.MIN_VALUE } ?: migratedMoreClickAction,
                 milinkCardFeatures = directMilinkCardFeatures ?: config.milinkCardFeatures,
@@ -250,8 +256,8 @@ object ConfigManager {
         return config.copy(
             fakeDeviceId = config.fakeDeviceId.normalizedFakeDeviceId(),
             logLevel = directLogLevel.takeIf { it != Int.MIN_VALUE } ?: config.logLevel,
-            islandMode = directIslandMode.takeIf { it != Int.MIN_VALUE } ?: config.islandMode,
-            islandShowTimings = directIslandShowTimings ?: config.islandShowTimings,
+            showConnectionBatteryIsland = showConnectionBatteryIsland,
+            temporaryBatteryIslandDurationSeconds = temporaryBatteryIslandDurationSeconds,
             notificationClickAction = directNotificationClickAction.takeIf { it != Int.MIN_VALUE } ?: config.notificationClickAction,
             moreClickAction = directMoreClickAction.takeIf { it != Int.MIN_VALUE } ?: migratedMoreClickAction,
             milinkCardFeatures = directMilinkCardFeatures ?: config.milinkCardFeatures,
@@ -266,18 +272,16 @@ object ConfigManager {
         leAudio = leAudio.normalized(),
         fakeDeviceId = fakeDeviceId.normalizedFakeDeviceId(),
         logLevel = logLevel.coerceIn(LOG_LEVEL_OFF, LOG_LEVEL_DEBUG),
-        islandMode = islandMode.coerceIn(ISLAND_MODE_NONE, ISLAND_MODE_MODULE),
-        islandShowTimings = islandShowTimings.normalizedIslandShowTimings(),
         notificationClickAction = notificationClickAction.coerceIn(NOTIFICATION_CLICK_MODULE_POPUP, NOTIFICATION_CLICK_HEYTAP),
         moreClickAction = moreClickAction.coerceIn(MORE_CLICK_HEYTAP, MORE_CLICK_MODULE),
         milinkCardFeatures = milinkCardFeatures.normalizedMilinkCardFeatures(),
     )
 
-    private fun String.normalizedFakeDeviceId(): String = trim().takeIf { it.isNotEmpty() } ?: DEFAULT_FAKE_DEVICE_ID
+    internal fun normalizeTemporaryBatteryIslandDuration(seconds: Int): Int =
+        seconds.takeIf { it in TEMPORARY_BATTERY_ISLAND_DURATION_OPTIONS }
+            ?: DEFAULT_TEMPORARY_BATTERY_ISLAND_DURATION_SECONDS
 
-    private fun Set<Int>.normalizedIslandShowTimings(): Set<Int> = filterTo(mutableSetOf()) {
-        it in ISLAND_SHOW_TIMING_CONNECTED..ISLAND_SHOW_TIMING_IN_CASE
-    }
+    private fun String.normalizedFakeDeviceId(): String = trim().takeIf { it.isNotEmpty() } ?: DEFAULT_FAKE_DEVICE_ID
 
     private fun Set<Int>.normalizedMilinkCardFeatures(): Set<Int> = filterTo(mutableSetOf()) {
         it == MILINK_CARD_GAME_MODE || it == MILINK_CARD_SPATIAL_AUDIO
@@ -312,11 +316,11 @@ object ConfigManager {
             if (oldConfig.logLevel != newConfig.logLevel) {
                 add("logLevel=${oldConfig.logLevel}->${newConfig.logLevel}")
             }
-            if (oldConfig.islandMode != newConfig.islandMode) {
-                add("islandMode=${oldConfig.islandMode}->${newConfig.islandMode}")
+            if (oldConfig.showConnectionBatteryIsland != newConfig.showConnectionBatteryIsland) {
+                add("showConnectionBatteryIsland=${oldConfig.showConnectionBatteryIsland}->${newConfig.showConnectionBatteryIsland}")
             }
-            if (oldConfig.islandShowTimings != newConfig.islandShowTimings) {
-                add("islandShowTimings=${oldConfig.islandShowTimings}->${newConfig.islandShowTimings}")
+            if (oldConfig.temporaryBatteryIslandDurationSeconds != newConfig.temporaryBatteryIslandDurationSeconds) {
+                add("temporaryBatteryIslandDurationSeconds=${oldConfig.temporaryBatteryIslandDurationSeconds}->${newConfig.temporaryBatteryIslandDurationSeconds}")
             }
             if (oldConfig.notificationClickAction != newConfig.notificationClickAction) {
                 add("notificationClickAction=${oldConfig.notificationClickAction}->${newConfig.notificationClickAction}")

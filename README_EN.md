@@ -28,7 +28,7 @@ An Xposed module that provides system-level OPPO earphone control for Xiaomi Hyp
 - **Battery Display** — Real-time battery display for the left earbud, right earbud, and charging case
 
 ### HyperOS Integration
-- **Hyper Island** — Supports the official Hyper Island or the module's built-in Hyper Island
+- **Hyper Island** — Shows the connection battery island through Xiaomi Bluetooth Extension. Tap to view the case and individual earbud levels.
 - **Fusion Device Center** — Supports controls in Fusion Device Center
 - **Settings Integration** — Supports controls in system Bluetooth settings
 - **Device Transfer** — Supports one-tap multi-device transfer in Fusion Device Center

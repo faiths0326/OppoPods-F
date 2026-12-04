@@ -9,6 +9,7 @@ import moe.chenxy.oppopods.config.A2dpPreferences
 import moe.chenxy.oppopods.config.ConfigManager
 import moe.chenxy.oppopods.hook.leaudio.OppoLeAudioHook
 import moe.chenxy.oppopods.hook.milink.MiLinkServiceHook
+import moe.chenxy.oppopods.hook.settings.SettingsEarphoneArtworkHook
 import moe.chenxy.oppopods.hook.settings.SettingsLhdcHook
 
 class HookEntry : XposedModule() {
@@ -34,7 +35,10 @@ class HookEntry : XposedModule() {
                 }.onFailure { Log.w(TAG, "A2DP sample rate hook unavailable", it) }
             }
             // 蓝牙设备详情页：让 OPPO 耳机显示被 MIUI 白名单藏掉的「高清音频 / LHDC」开关。
-            "com.android.settings" -> loadHook(SettingsLhdcHook, param.defaultClassLoader, param.packageName)
+            "com.android.settings" -> {
+                loadHook(SettingsLhdcHook, param.defaultClassLoader, param.packageName)
+                loadHook(SettingsEarphoneArtworkHook, param.defaultClassLoader, param.packageName)
+            }
             "com.milink.service" -> loadHook(MiLinkServiceHook, param.defaultClassLoader, param.packageName)
             "com.xiaomi.bluetooth" -> {
                 loadHook(MiBluetoothToastHook, param.defaultClassLoader, param.packageName)

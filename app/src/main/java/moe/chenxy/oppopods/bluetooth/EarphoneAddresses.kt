@@ -44,6 +44,7 @@ internal data class EarphoneAddresses(
     fun encode(): Set<String> = classicByLe.mapTo(audioOnly.toMutableSet()) { (le, classic) -> "$le=$classic" }
 
     companion object {
+        const val PREF_KEY = "le_audio_classic_addresses"
         private val macAddress = Regex("([0-9A-F]{2}:){5}[0-9A-F]{2}")
 
         fun decode(entries: Iterable<String>): EarphoneAddresses {

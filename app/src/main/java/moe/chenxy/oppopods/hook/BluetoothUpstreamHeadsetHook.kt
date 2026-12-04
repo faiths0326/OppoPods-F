@@ -18,7 +18,6 @@ import moe.chenxy.oppopods.pods.RfcommController
 import moe.chenxy.oppopods.utils.miuiStrongToast.data.BatteryParams
 import moe.chenxy.oppopods.utils.miuiStrongToast.data.OppoPodsAction
 import moe.chenxy.oppopods.utils.miuiStrongToast.data.PodParams
-import org.json.JSONObject
 
 @SuppressLint("MissingPermission")
 class BluetoothUpstreamHeadsetHook : HookContext() {
@@ -88,17 +87,15 @@ class BluetoothUpstreamHeadsetHook : HookContext() {
             runCatching {
                 hookBefore(notificationClass.method("invokeStatusBar", Context::class.java, String::class.java, Bundle::class.java)) {
                     val bundle = args[2] as? Bundle
-                    if (shouldInterceptHeadsetWearIsland(bundle)) {
-                        when (ConfigManager.islandMode()) {
-                            ConfigManager.ISLAND_MODE_NONE, ConfigManager.ISLAND_MODE_MODULE -> {
-                                result = null
-                                Log.d(TAG, "invokeStatusBar swallowed headset_wear_notification island mode=${ConfigManager.islandMode()}")
-                                return@hookBefore
-                            }
-                        }
+                    if (args[1] != "strong_toast_action" || bundle?.getString("notifyId") != "headset_wear_notification") {
+                        return@hookBefore
                     }
-                    patchHeadsetWearIslandBundle(bundle)
-                    Log.d(TAG, "invokeStatusBar upstream action=${args[1]} bundle=$bundle focus=${bundle?.getString("miui.focus.param")}")
+                    val address = runCatching { getObjectField(instance, "mAddress") as? String }.getOrNull()
+                        ?: return@hookBefore
+                    if (isOppoAddress(address)) {
+                        // The Bluetooth Extension connection battery notification owns this island.
+                        result = null
+                    }
                 }
                 Log.d(TAG, "MiuiBluetoothNotification.invokeStatusBar debug hook installed")
             }.onFailure { Log.w(TAG, "hook MiuiBluetoothNotification.invokeStatusBar skipped", it) }
@@ -705,47 +702,6 @@ class BluetoothUpstreamHeadsetHook : HookContext() {
                 .apply { isAccessible = true }
                 .get(null)
         }.getOrNull()
-    }
-
-    private fun patchHeadsetWearIslandBundle(bundle: Bundle?) {
-        if (bundle == null) return
-        if (!shouldInterceptHeadsetWearIsland(bundle)) return
-        if (ConfigManager.islandMode() != ConfigManager.ISLAND_MODE_OFFICIAL) return
-        val battery = effectiveBattery() ?: return
-        val leftText = displayBattery(battery.left)?.let { "$it%" }
-        val rightText = displayBattery(battery.right)?.let { "$it%" }
-        if (leftText == null && rightText == null) return
-        patchIslandJson(bundle, "param", leftText, rightText)
-        patchIslandJson(bundle, "island_param", leftText, rightText)
-        Log.d(TAG, "patched headset_wear_notification island text left=$leftText right=$rightText")
-    }
-
-    private fun shouldInterceptHeadsetWearIsland(bundle: Bundle?): Boolean {
-        return bundle?.getString("notifyId") == "headset_wear_notification"
-    }
-
-    private fun patchIslandJson(bundle: Bundle, key: String, leftText: String?, rightText: String?) {
-        val raw = bundle.getString(key) ?: return
-        runCatching {
-            val json = JSONObject(raw)
-            leftText?.let { putTextParams(json.optJSONObject("left"), it) }
-            rightText?.let { putTextParams(json.optJSONObject("right"), it) }
-            bundle.putString(key, json.toString())
-        }.onFailure {
-            Log.w(TAG, "patch island json failed key=$key raw=$raw", it)
-        }
-    }
-
-    private fun putTextParams(area: JSONObject?, text: String) {
-        if (area == null) return
-        area.put(
-            "textParams",
-            JSONObject().apply {
-                put("text", text)
-                put("textColor", -1)
-                put("turnAnim", true)
-            }
-        )
     }
 
     private fun requestBluetoothStatus(reason: String) {
