@@ -80,11 +80,6 @@ object RfcommController {
     private var currentGameMode: Boolean = false
     private var currentTransparencyVocalEnhancement: Boolean = false
     private var currentSpatialAudioMode: Int = SpatialAudioMode.OFF
-    @Volatile
-    private var spatialModeProtocolSocket: BluetoothSocket? = null
-
-    private fun supportsHeadsetSpatialMode(activeSocket: BluetoothSocket?): Boolean =
-        activeSocket != null && spatialModeProtocolSocket === activeSocket
     /** -1 = unknown; otherwise the device protocol index of the selected preset. */
     private var currentEqPreset: Int = -1
     private var currentDeviceEqPresets: List<EqDevicePreset> = emptyList()
@@ -202,23 +197,8 @@ object RfcommController {
 
     private fun changeUISpatialAudioStatus(mode: Int) {
         sendAppStatusBroadcast(OppoPodsAction.ACTION_PODS_SPATIAL_AUDIO_CHANGED) {
-            putExtra("mode", mode)
+            this.putExtra("mode", mode)
         }
-        sendExternalPodsStatusBroadcast(OppoPodsAction.ACTION_PODS_SPATIAL_AUDIO_CHANGED) {
-            putExtra("mode", mode)
-        }
-    }
-
-    private fun publishMiLinkSpatialCapability() {
-        val context = mContext ?: return
-        if (!isConnected || !::mDevice.isInitialized) return
-        val device = mDevice
-        context.sendBroadcast(Intent(OppoPodsAction.ACTION_PODS_SPATIAL_CAPABILITY_CHANGED).apply {
-            setPackage("com.milink.service")
-            putExtra("address", device.address)
-            putExtra(OppoPodsAction.EXTRA_SPATIAL_AUDIO_SUPPORTED, currentCapabilities().spatialAudioSupported)
-            putExtra("mode", currentSpatialAudioMode)
-        })
     }
 
     private fun changeUIEqPreset(presetId: Int) {
@@ -271,7 +251,6 @@ object RfcommController {
                 changeUIHiResStatus(currentHiRes)
                 calibrationEngine?.let { broadcastCalibrationState(it.state.value) }
                 if (::mDevice.isInitialized && currentConnectionState() == "connected") {
-                    publishMiLinkSpatialCapability()
                     sendAppStatusBroadcast(OppoPodsAction.ACTION_PODS_CONNECTED) {
                         this.putExtra("address", mDevice.address)
                         this.putExtra("device_name", mDevice.name ?: cachedDeviceName)
@@ -294,12 +273,12 @@ object RfcommController {
                 setANCMode(status)
             }
             OppoPodsAction.ACTION_REFRESH_STATUS -> {
-                publishMiLinkSpatialCapability()
                 queryStatus(immediateReconnect = true)
             }
             OppoPodsAction.ACTION_GAME_MODE_SET -> {
-                val enabled = intent.getBooleanExtra("enabled", false)
-                setGameMode(enabled)
+                val address = intent.getStringExtra("address")
+                if (address != null && (!::mDevice.isInitialized || !mDevice.address.equals(address, ignoreCase = true))) return
+                if (intent.hasExtra("enabled")) setGameMode(intent.getBooleanExtra("enabled", false))
             }
             OppoPodsAction.ACTION_AUTO_GAME_MODE_CHANGED -> {
                 autoGameModeEnabled = intent.getBooleanExtra("enabled", autoGameModeEnabled)
@@ -312,8 +291,6 @@ object RfcommController {
                 setTransparencyVocalEnhancement(enabled)
             }
             OppoPodsAction.ACTION_SPATIAL_AUDIO_SET -> {
-                val address = intent.getStringExtra("address")
-                if (address != null && (!::mDevice.isInitialized || !mDevice.address.equals(address, ignoreCase = true))) return
                 val mode = intent.getIntExtra("mode", SpatialAudioMode.OFF)
                 setSpatialAudioMode(mode)
             }
@@ -661,7 +638,6 @@ object RfcommController {
         lastKnownCaseBattery = 0
         lastKnownCaseCharging = false
         currentProductId = null
-        currentSpatialAudioMode = SpatialAudioMode.OFF
         artworkColor = null
         artworkConnectedAt = System.currentTimeMillis()
         gameModeFeatureId = currentCapabilities().gameModeFeatureId
@@ -705,7 +681,6 @@ object RfcommController {
         startRoutesScan()
 
         isConnected = true
-        publishMiLinkSpatialCapability()
         changeUIConnectionState("connecting")
 
         connectRfcomm(initialDelayMs = 500L)
@@ -812,8 +787,6 @@ object RfcommController {
                 startPacketReader(newSocket, engine)
 
                 delay(300)
-                sendSpatialQuery(newSocket, OppoPackets.buildHandshake())
-                delay(50)
                 sendPacketSafe(OppoPackets.buildQueryProductId(), "product id query")
                 delay(50)
                 sendPacketSafe(OppoPackets.buildQueryArtworkColor())
@@ -886,7 +859,6 @@ object RfcommController {
         readerJob = null
         val previousSocket = socket
         socket = null
-        spatialModeProtocolSocket = null
         socketWithBattery = null
         calibrationEngine?.let { engine ->
             calibrationEngine = null
@@ -916,7 +888,7 @@ object RfcommController {
                             // The existing parsers read the command and payload at fixed offsets.
                             val legacyPacket = if (packet[1].toInt() and 0x80 == 0) packet
                                 else byteArrayOf(packet[0], 0) + packet.copyOfRange(3, packet.size)
-                            handleOppoPacket(activeSocket, legacyPacket)
+                            handleOppoPacket(legacyPacket)
                         }
                     } else if (bytesRead == -1) {
                         Log.d(TAG, "RFCOMM stream ended")
@@ -936,17 +908,8 @@ object RfcommController {
     }
 
     @OptIn(ExperimentalStdlibApi::class)
-    private fun handleOppoPacket(activeSocket: BluetoothSocket, packet: ByteArray) {
+    private fun handleOppoPacket(packet: ByteArray) {
         Log.v(TAG, "Received: ${packet.toHexString(HexFormat.UpperCase)}")
-
-        RemoteCapabilityParser.supportsHeadsetSpatialType(packet)?.let { supported ->
-            if (socket === activeSocket) {
-                spatialModeProtocolSocket = activeSocket.takeIf { supported }
-                Log.d(TAG, "Headset spatial mode protocol supported=$supported")
-                if (supported) sendSpatialQuery(activeSocket, OppoPackets.buildQueryHeadsetSpatialType())
-            }
-            return
-        }
 
         ProductIdParser.parse(packet)?.let { productId ->
             currentProductId = productId
@@ -954,7 +917,6 @@ object RfcommController {
             gameModeFeatureId = currentCapabilities().gameModeFeatureId
             Log.d(TAG, "Product id received: $productId, model=${model?.modelName ?: "unknown"}")
             scheduleAutoGameModeOnConnect(waitForProductId = false)
-            publishMiLinkSpatialCapability()
             // The connect-time status query may have gone out before the product id was known
             // (and so skipped the Hi-Res query); fetch it once now that we know the model.
             if (currentCapabilities().hiResSupported && !hiResStateKnown) {
@@ -1048,27 +1010,25 @@ object RfcommController {
             return
         }
 
-        val spatialMode = SpatialAudioParser.parseModeResponse(packet) ?: SpatialAudioParser.parseModeNotify(packet)
-        if (spatialMode != null) {
-            val effectiveMode = SpatialAudioMode.forDevice(spatialMode, true, currentCapabilities().spatialAudioSupported)
-            currentSpatialAudioMode = effectiveMode
-            changeUISpatialAudioStatus(effectiveMode)
+        val spatialAudioResult = SpatialAudioParser.parseModeNotify(packet)
+        if (spatialAudioResult != null) {
+            Log.i(TAG, "Spatial audio mode notify: packet=${packet.toHexString(HexFormat.UpperCase)}, mode=$spatialAudioResult")
+            currentSpatialAudioMode = spatialAudioResult
+            changeUISpatialAudioStatus(spatialAudioResult)
             return
         }
 
         val spatialAudioSetStatus = SpatialAudioParser.parseSetResponseStatus(packet)
         if (spatialAudioSetStatus != null) {
-            Log.i(TAG, "Spatial audio set response: status=$spatialAudioSetStatus")
-            if (supportsHeadsetSpatialMode(activeSocket)) {
-                sendSpatialQuery(activeSocket, OppoPackets.buildQueryHeadsetSpatialType())
-            }
+            Log.i(TAG, "Spatial audio set response: packet=${packet.toHexString(HexFormat.UpperCase)}, status=$spatialAudioSetStatus")
             return
         }
 
         val spatialSoundSwitchEnabled = SpatialAudioParser.parseSpatialSoundSwitchSetResponse(packet)
         if (spatialSoundSwitchEnabled != null) {
             Log.i(TAG, "Spatial sound switch response: packet=${packet.toHexString(HexFormat.UpperCase)}, enabled=$spatialSoundSwitchEnabled")
-            if (!supportsHeadsetSpatialMode(activeSocket)) updateLegacySpatialMode(spatialSoundSwitchEnabled)
+            currentSpatialAudioMode = if (spatialSoundSwitchEnabled) SpatialAudioMode.FIXED else SpatialAudioMode.OFF
+            changeUISpatialAudioStatus(currentSpatialAudioMode)
             return
         }
 
@@ -1173,9 +1133,6 @@ object RfcommController {
                 Log.d(TAG, "Dual-device connection received: $dualDeviceConnectionResult")
                 currentDualDeviceConnection = dualDeviceConnectionResult
                 changeUIDualDeviceConnectionStatus(dualDeviceConnectionResult)
-            }
-            if (!supportsHeadsetSpatialMode(activeSocket)) {
-                switchFeatureStatus.spatialSoundEnabled?.let(::updateLegacySpatialMode)
             }
             val hiResResult = switchFeatureStatus.hiResEnabled
             if (hiResResult != null) {
@@ -1428,56 +1385,30 @@ object RfcommController {
         }
     }
 
-    private fun updateLegacySpatialMode(enabled: Boolean) {
-        currentSpatialAudioMode = if (enabled) SpatialAudioMode.FIXED else SpatialAudioMode.OFF
-        changeUISpatialAudioStatus(currentSpatialAudioMode)
-    }
-
-    private fun sendSpatialQuery(activeSocket: BluetoothSocket, packet: ByteArray) {
-        try {
-            writePacket(activeSocket, packet)
-        } catch (error: IOException) {
-            Log.w(TAG, "Could not query headset spatial capability or mode", error)
-        }
-    }
-
     fun setSpatialAudioMode(mode: Int) {
-        if (!isConnected) return
-        val activeSocket = socket ?: run {
-            reconnectNowForRequest("spatial audio control")
-            return
-        }
+        val normalizedMode = mode.coerceIn(SpatialAudioMode.OFF, SpatialAudioMode.HEAD_TRACKING)
         val capabilities = currentCapabilities()
-        val supportsMode = supportsHeadsetSpatialMode(activeSocket)
-        val effectiveMode = SpatialAudioMode.forDevice(mode, supportsMode, capabilities.spatialAudioSupported)
-        val packet = if (supportsMode) {
-            Enums.spatialAudioPacket(effectiveMode)
+        val packet = if (capabilities.spatialSoundSwitchSupported) {
+            Enums.spatialSoundSwitchPacket(normalizedMode != SpatialAudioMode.OFF)
         } else {
-            Enums.spatialSoundSwitchPacket(effectiveMode != SpatialAudioMode.OFF)
+            Enums.spatialAudioPacket(normalizedMode)
         }
-        Log.i(TAG, "Spatial audio request=$mode effective=$effectiveMode modeProtocol=$supportsMode")
-        currentSpatialAudioMode = effectiveMode
-        changeUISpatialAudioStatus(effectiveMode)
-        // Keep the Hi-Res exclusion handling used by the device profile.
-        val dropHiRes = effectiveMode != SpatialAudioMode.OFF && capabilities.spatialHiResMutex && currentHiRes
+        Log.i(TAG, "setSpatialAudioMode: $normalizedMode, packet=${packet.toHexString(HexFormat.UpperCase)}")
+        currentSpatialAudioMode = normalizedMode
+        changeUISpatialAudioStatus(normalizedMode)
+        // Devices that advertise spatialHiResMutex drop the Hi-Res link once spatial audio is on.
+        val dropHiRes = normalizedMode != SpatialAudioMode.OFF && capabilities.spatialHiResMutex && currentHiRes
         if (dropHiRes) {
             currentHiRes = false
             changeUIHiResStatus(false)
         }
         CoroutineScope(Dispatchers.IO).launch {
-            try {
-                writePacket(activeSocket, packet)
-            } catch (error: IOException) {
-                Log.w(TAG, "Could not set headset spatial mode", error)
-                if (socket === activeSocket) scheduleReconnect("spatial audio write failed", immediate = true)
-                return@launch
-            }
+            sendPacketSafe(packet, "spatial audio control")
             if (dropHiRes) {
                 delay(150)
-                if (socket !== activeSocket) return@launch
                 writeHiRes(false)
                 delay(350)
-                if (socket === activeSocket) queryHiRes(force = true)
+                queryHiRes(force = true)
             }
         }
     }
@@ -1676,11 +1607,6 @@ object RfcommController {
     private suspend fun sendStatusQueryPackets(immediateReconnect: Boolean = true) {
         val reason = if (immediateReconnect) "status query" else null
         sendPacketSafe(Enums.QUERY_STATUS, reason)
-        val activeSocket = socket
-        if (activeSocket != null && supportsHeadsetSpatialMode(activeSocket)) {
-            delay(30)
-            sendSpatialQuery(activeSocket, OppoPackets.buildQueryHeadsetSpatialType())
-        }
         delay(50)
         sendPacketSafe(Enums.QUERY_BATTERY, reason)
         delay(50)

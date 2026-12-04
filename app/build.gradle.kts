@@ -23,8 +23,8 @@ android {
         applicationId = "moe.chenxy.oppopods"
         minSdk = 35
         targetSdk = 36
-        versionCode = 22
-        versionName = "2.3.1"
+        versionCode = 24
+        versionName = "v1.0.0-e"
     }
 
     buildTypes {
