@@ -1,6 +1,8 @@
 package moe.chenxy.oppopods.utils.miuiStrongToast.data
 
 object OppoPodsAction {
+    const val ACTION_PODS_SPATIAL_AUDIO_CAPABILITY_CHANGED = "chen.action.oppopods.pods_spatial_audio_capability_changed"
+    const val EXTRA_SUPPORTS_SPATIAL_AUDIO = "supports_spatial_audio"
     const val ACTION_PODS_UI_INIT = "chen.action.oppopods.ui_init"
     const val ACTION_PODS_UI_CLOSED = "chen.action.oppopods.ui_closed"
     const val ACTION_MODULE_BLUETOOTH_SERVICE_ALIVE = "chen.action.oppopods.module_bluetooth_service_alive"
@@ -27,10 +29,14 @@ object OppoPodsAction {
     const val ACTION_SPATIAL_AUDIO_SET = "chen.action.oppopods.spatial_audio_set"
     const val ACTION_PODS_SPATIAL_AUDIO_CHANGED = "chen.action.oppopods.pods_spatial_audio_changed"
     const val ACTION_EQ_PRESET_SET = "chen.action.oppopods.eq_preset_set"
+    const val ACTION_GESTURE_COMMAND = "chen.action.oppopods.gesture_command"
+    const val ACTION_PODS_GESTURE_REPORT = "chen.action.oppopods.gesture_report"
     const val ACTION_PODS_EQ_PRESET_CHANGED = "chen.action.oppopods.pods_eq_preset_changed"
     const val ACTION_EQ_PRESET_SAVE = "chen.action.oppopods.eq_preset_save"
     const val ACTION_EQ_PRESET_DELETE = "chen.action.oppopods.eq_preset_delete"
     const val ACTION_PODS_SMART_ANC_LEVEL_CHANGED = "chen.action.oppopods.pods_smart_anc_level_changed"
+    const val ACTION_FIND_EARBUDS_SET = "chen.action.oppopods.find_earbuds_set"
+    const val ACTION_PODS_FIND_EARBUDS_STATE = "chen.action.oppopods.pods_find_earbuds_state"
     const val ACTION_DUAL_DEVICE_CONNECTION_SET = "chen.action.oppopods.dual_device_connection_set"
     const val ACTION_PODS_DUAL_DEVICE_CONNECTION_CHANGED = "chen.action.oppopods.pods_dual_device_connection_changed"
     const val ACTION_HI_RES_SET = "chen.action.oppopods.hi_res_set"

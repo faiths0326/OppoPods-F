@@ -24,13 +24,18 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.res.stringResource
@@ -64,8 +69,8 @@ import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
 import top.yukonga.miuix.kmp.glass.glassPanel
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
-import top.yukonga.miuix.kmp.icon.extended.Back
+import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.Next
 import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
 import top.yukonga.miuix.kmp.material.GlassMaterial
 import top.yukonga.miuix.kmp.material.GlassMaterials
@@ -73,6 +78,10 @@ import top.yukonga.miuix.kmp.material.GlassShape
 import top.yukonga.miuix.kmp.material.GlassShadows
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.nav.core.LocalNavTransitionScope
+import top.yukonga.miuix.kmp.symbol.SymbolWeights
+import top.yukonga.miuix.kmp.symbol.VariableSymbol
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
+import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -262,7 +271,7 @@ internal fun AppearanceDetailScaffold(
                     scrollBehavior = scrollBehavior,
                     navigationIcon = {
                         GlassIconButton(onClick = onBack) {
-                            Icon(MiuixIcons.Back, stringResource(R.string.appearance_back))
+                            Icon(rememberSymbolPainter(MiuixIcons.Symbol.Back), stringResource(R.string.appearance_back))
                         }
                     },
                     actions = actions,
@@ -357,6 +366,7 @@ internal fun AppearanceTabs(
     modifier: Modifier = Modifier,
     height: Dp = GlassSegmentedTabRowDefaults.Height,
     inTopBar: Boolean = true,
+    enabled: Boolean = true,
 ) {
     val appearance = LocalAppearance.current
     val glass = appearance.interfaceGlass
@@ -380,13 +390,22 @@ internal fun AppearanceTabs(
     GlassSegmentedTabRow(
         tabs = tabs,
         selectedIndex = selectedIndex,
-        onSelect = onSelect,
+        onSelect = { if (enabled) onSelect(it) },
         backdrop = fallbackBackdrop,
         surfaceAlpha = 0f,
         height = height,
         shadow = null,
         trackColor = if (backdrop != null) Color.Transparent else GlassSegmentedTabRowDefaults.restingTrackColor(),
-        modifier = trackModifier,
+        modifier = if (enabled) trackModifier else trackModifier.alpha(0.5f)
+            .clearAndSetSemantics {
+                contentDescription = tabs.joinToString()
+                disabled()
+            }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            },
     )
 }
 
@@ -400,6 +419,7 @@ internal fun AppearanceDropdown(
     startAction: (@Composable () -> Unit)? = null,
     insideMargin: PaddingValues = AppearanceItemMargin,
     enabled: Boolean = true,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
     val backdrop = appearanceBackdrop()
     GlassDropdownPreference(
@@ -414,6 +434,7 @@ internal fun AppearanceDropdown(
         startAction = startAction,
         insideMargin = insideMargin,
         onSelectedIndexChange = onSelectedIndexChange,
+        onExpandedChange = onExpandedChange,
     )
 }
 
@@ -435,7 +456,7 @@ private class TintBackdrop(private val color: Color) : Backdrop {
 @Composable
 internal fun AppearanceAction(
     title: String,
-    icon: ImageVector? = null,
+    icon: VariableSymbol? = null,
     summary: String? = null,
     enabled: Boolean = true,
     onClick: () -> Unit,
@@ -443,12 +464,9 @@ internal fun AppearanceAction(
     BasicComponent(
         title = title,
         summary = summary,
-        startAction = icon?.let { image -> { AppearanceIcon(image) } },
+        startAction = icon?.let { { AppearanceIcon(it) } },
         endActions = {
-            Icon(
-                imageVector = MiuixIcons.Basic.ArrowRight,
-                contentDescription = null,
-                modifier = Modifier.size(width = 10.dp, height = 16.dp),
+            PreferenceArrowIcon(
                 tint = if (enabled) {
                     MiuixTheme.colorScheme.onSurfaceVariantActions
                 } else {
@@ -463,10 +481,20 @@ internal fun AppearanceAction(
 }
 
 @Composable
-internal fun AppearanceIcon(imageVector: ImageVector) {
+internal fun PreferenceArrowIcon(tint: Color = LocalContentColor.current) {
+    Icon(
+        painter = rememberSymbolPainter(MiuixIcons.Symbol.Next, weight = SymbolWeights.Light, defaultSize = 16.dp),
+        contentDescription = null,
+        modifier = Modifier.size(width = 10.dp, height = 16.dp),
+        tint = tint,
+    )
+}
+
+@Composable
+internal fun AppearanceIcon(symbol: VariableSymbol) {
     Icon(
         modifier = Modifier.padding(end = 16.dp),
-        imageVector = imageVector,
+        painter = rememberSymbolPainter(symbol),
         contentDescription = null,
         tint = MiuixTheme.colorScheme.onBackground,
     )

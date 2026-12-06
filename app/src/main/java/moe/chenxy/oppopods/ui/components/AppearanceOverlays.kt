@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,11 +36,20 @@ internal fun appearancePopupVisuals(backdrop: Backdrop?) = GlassPopupDefaults.vi
 )
 
 @Composable
-internal fun AppearanceMultiDropdown(title: String, summary: String, items: List<DropdownItem>) {
+internal fun AppearanceMultiDropdown(
+    title: String,
+    summary: String,
+    items: List<DropdownItem>,
+    enabled: Boolean = true,
+    onOpen: () -> Unit = {},
+) {
     val expanded = remember { mutableStateOf(false) }
     var bounds by remember { mutableStateOf(Rect.Zero) }
     val anchor = rememberGlassPopupAnchor()
     val backdrop = appearanceBackdrop()
+    LaunchedEffect(enabled) {
+        if (!enabled) expanded.value = false
+    }
 
     BasicComponent(
         modifier = Modifier.onGloballyPositioned { bounds = it.boundsInWindow() },
@@ -47,7 +57,11 @@ internal fun AppearanceMultiDropdown(title: String, summary: String, items: List
         summary = summary,
         insideMargin = AppearanceItemMargin,
         role = Role.DropdownList,
-        onClick = { expanded.value = true },
+        enabled = enabled,
+        onClick = {
+            onOpen()
+            expanded.value = true
+        },
         endActions = {
             Row(Modifier.glassPopupAnchorValue(anchor), horizontalArrangement = Arrangement.End) {
                 DropdownArrowEndAction(actionColor = MiuixTheme.colorScheme.onSurfaceVariantActions)
@@ -63,7 +77,7 @@ internal fun AppearanceMultiDropdown(title: String, summary: String, items: List
     ) {
         Box(Modifier.fillMaxSize()) {
             GlassDropdownPopup(
-                show = expanded.value,
+                show = expanded.value && enabled,
                 onDismissRequest = { expanded.value = false },
                 anchorBounds = bounds,
                 anchor = anchor,
@@ -71,7 +85,12 @@ internal fun AppearanceMultiDropdown(title: String, summary: String, items: List
                 visuals = appearancePopupVisuals(backdrop),
             ) {
                 items.forEach { item ->
-                    GlassPopupItem(text = item.text, selected = item.selected, onClick = { item.onClick?.invoke() })
+                    GlassPopupItem(
+                        text = item.text,
+                        selected = item.selected,
+                        enabled = item.onClick != null,
+                        onClick = { item.onClick?.invoke() },
+                    )
                 }
             }
         }

@@ -47,7 +47,8 @@ import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import moe.chenxy.oppopods.ui.components.AppearanceButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Edit
+import top.yukonga.miuix.kmp.icon.symbol.Edit
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -143,9 +144,9 @@ internal fun EarphoneArtworkCard(
         targetName = name,
         saving = saving,
         onDismissRequest = { if (!busy) showImport = false },
-        onImport = { images ->
+        onImport = { artwork ->
             updateImages(
-                write = { PodImagePrefs.saveImageBytes(context, prefs, OppoPodsApp.xposedService, address, name, images) },
+                write = { PodImagePrefs.saveControlArtwork(context, prefs, OppoPodsApp.xposedService, address, name, artwork) },
                 onSuccess = { showImport = false },
             )
         },
@@ -216,7 +217,7 @@ private fun ArtworkPreview(
                     contentScale = ContentScale.Fit,
                 )
                 Icon(
-                    imageVector = MiuixIcons.Edit,
+                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Edit),
                     contentDescription = null,
                     tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
                     modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(15.dp),

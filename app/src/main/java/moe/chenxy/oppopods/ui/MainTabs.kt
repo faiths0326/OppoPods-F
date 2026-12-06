@@ -42,6 +42,7 @@ import moe.chenxy.oppopods.R
 import moe.chenxy.oppopods.artwork.EarphonePref
 import moe.chenxy.oppopods.bluetooth.EarphoneAddresses
 import moe.chenxy.oppopods.pods.NoiseControlMode
+import moe.chenxy.oppopods.pods.FindEarbudsState
 import moe.chenxy.oppopods.pods.WearStatus
 import moe.chenxy.oppopods.ui.dialogs.RestartScope
 import moe.chenxy.oppopods.ui.dialogs.RestartScopeDialog
@@ -69,11 +70,12 @@ import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Add
-import top.yukonga.miuix.kmp.icon.extended.Back
-import top.yukonga.miuix.kmp.icon.extended.Months
-import top.yukonga.miuix.kmp.icon.extended.Refresh
-import top.yukonga.miuix.kmp.icon.extended.Settings
+import top.yukonga.miuix.kmp.icon.symbol.Add
+import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.Months
+import top.yukonga.miuix.kmp.icon.symbol.Refresh
+import top.yukonga.miuix.kmp.icon.symbol.Settings
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import java.io.File
 
@@ -109,9 +111,13 @@ internal fun MainTabsScaffold(
     equalizerVisible: Boolean,
     dualDeviceSupported: Boolean,
     onOpenEqualizer: () -> Unit,
+    gesturesVisible: Boolean,
+    onOpenGestures: () -> Unit,
     onOpenMoreFeatures: () -> Unit,
     displayDualDeviceConnection: Boolean,
     onDualDeviceConnectionChange: (Boolean) -> Unit,
+    findEarbudsState: FindEarbudsState,
+    onFindEarbudsChange: ((Boolean) -> Unit)?,
     displayHiRes: Boolean,
     hiResSupported: Boolean,
     hiResMutexWithSpatialAudio: Boolean,
@@ -250,9 +256,13 @@ internal fun MainTabsScaffold(
                         equalizerVisible = equalizerVisible,
                         dualDeviceSupported = dualDeviceSupported,
                         onOpenEqualizer = onOpenEqualizer,
+                        gesturesVisible = gesturesVisible,
+                        onOpenGestures = onOpenGestures,
                         onOpenMoreFeatures = onOpenMoreFeatures,
                         displayDualDeviceConnection = displayDualDeviceConnection,
                         onDualDeviceConnectionChange = onDualDeviceConnectionChange,
+                        findEarbudsState = findEarbudsState,
+                        onFindEarbudsChange = onFindEarbudsChange,
                         displayHiRes = displayHiRes,
                         hiResSupported = hiResSupported,
                         hiResMutexWithSpatialAudio = hiResMutexWithSpatialAudio,
@@ -333,14 +343,14 @@ private fun ModuleTabPage(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         GlassIconButton(onClick = onOpenRfcommDebug) {
-                            Icon(imageVector = MiuixIcons.Months, contentDescription = "RFCOMM debug")
+                            Icon(painter = rememberSymbolPainter(MiuixIcons.Symbol.Months), contentDescription = "RFCOMM debug")
                         }
                         GlassIconButton(
                             onClick = {
                                 if (!restartingScopes) onShowRestartScopeDialog()
                             },
                         ) {
-                            Icon(imageVector = MiuixIcons.Refresh, contentDescription = "Restart scope")
+                            Icon(painter = rememberSymbolPainter(MiuixIcons.Symbol.Refresh), contentDescription = "Restart scope")
                         }
                     }
                 },
@@ -395,9 +405,13 @@ private fun EarphonesTabShell(
     equalizerVisible: Boolean,
     dualDeviceSupported: Boolean,
     onOpenEqualizer: () -> Unit,
+    gesturesVisible: Boolean,
+    onOpenGestures: () -> Unit,
     onOpenMoreFeatures: () -> Unit,
     displayDualDeviceConnection: Boolean,
     onDualDeviceConnectionChange: (Boolean) -> Unit,
+    findEarbudsState: FindEarbudsState,
+    onFindEarbudsChange: ((Boolean) -> Unit)?,
     displayHiRes: Boolean,
     hiResSupported: Boolean,
     hiResMutexWithSpatialAudio: Boolean,
@@ -461,7 +475,7 @@ private fun EarphonesTabShell(
                         navigationIcon = {
                             if (page != EarphonesPage.MyDevices) {
                                 GlassIconButton(onClick = onBackToMyDevices) {
-                                    Icon(MiuixIcons.Back, stringResource(R.string.appearance_back))
+                                    Icon(rememberSymbolPainter(MiuixIcons.Symbol.Back), stringResource(R.string.appearance_back))
                                 }
                             }
                         },
@@ -470,11 +484,11 @@ private fun EarphonesTabShell(
                                 EarphoneDetailActions(detailConnected, onOpenSystemHeadsetSettings)
                             } else if (page == EarphonesPage.AddDevice && hasBluetoothPermission) {
                                 GlassIconButton(onClick = { showMacDialog = true }) {
-                                    Icon(MiuixIcons.Add, stringResource(R.string.input_mac_manually))
+                                    Icon(rememberSymbolPainter(MiuixIcons.Symbol.Add), stringResource(R.string.input_mac_manually))
                                 }
                             } else if (page == EarphonesPage.MyDevices) {
                                 GlassIconButton(onClick = onOpenDevicePicker) {
-                                    Icon(MiuixIcons.Add, stringResource(R.string.add_earphone))
+                                    Icon(rememberSymbolPainter(MiuixIcons.Symbol.Add), stringResource(R.string.add_earphone))
                                 }
                             }
                         },
@@ -525,9 +539,13 @@ private fun EarphonesTabShell(
                     equalizerVisible = equalizerVisible,
                     dualDeviceSupported = dualDeviceSupported,
                     onOpenEqualizer = onOpenEqualizer,
+                    gesturesVisible = gesturesVisible,
+                    onOpenGestures = onOpenGestures,
                     onOpenMoreFeatures = onOpenMoreFeatures,
                     dualDeviceConnection = displayDualDeviceConnection,
                     onDualDeviceConnectionChange = onDualDeviceConnectionChange,
+                    findEarbudsState = findEarbudsState,
+                    onFindEarbudsChange = onFindEarbudsChange,
                     hiResAudio = displayHiRes,
                     hiResSupported = hiResSupported,
                     hiResMutexWithSpatialAudio = hiResMutexWithSpatialAudio,
@@ -653,7 +671,7 @@ private fun LandscapeDetailActions(
             .zIndex(1f),
         onClick = onBackToMyDevices,
     ) {
-        Icon(imageVector = MiuixIcons.Back, contentDescription = stringResource(R.string.appearance_back))
+        Icon(painter = rememberSymbolPainter(MiuixIcons.Symbol.Back), contentDescription = stringResource(R.string.appearance_back))
     }
     Box(Modifier.fillMaxSize()) {
         IconButton(
@@ -665,7 +683,7 @@ private fun LandscapeDetailActions(
             onClick = onOpenSystemHeadsetSettings,
         ) {
             Icon(
-                imageVector = MiuixIcons.Settings,
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.Settings),
                 contentDescription = stringResource(R.string.click_action_system_settings),
             )
         }
@@ -684,12 +702,12 @@ private fun EarphoneDetailActions(
     ) {
         if (detailConnected) {
             Icon(
-                imageVector = MiuixIcons.Settings,
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.Settings),
                 contentDescription = stringResource(R.string.click_action_system_settings),
             )
         } else {
             Icon(
-                imageVector = MiuixIcons.Settings,
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.Settings),
                 contentDescription = stringResource(R.string.click_action_system_settings),
                 tint = MiuixTheme.colorScheme.disabledOnSurface,
             )
