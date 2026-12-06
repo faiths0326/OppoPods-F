@@ -6,7 +6,7 @@
 
 **System-level OPPO earphone control for HyperOS devices**
 
-[![GitHub Release](https://img.shields.io/github/v/release/1812z/OppoPods?style=flat-square&logo=github&color=black)](https://github.com/1812z/OppoPods/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/faiths0326/OppoPods-F?style=flat-square&logo=github&color=black)](https://github.com/faiths0326/OppoPods-F/releases)
 ![Downloads](https://img.shields.io/github/downloads/1812z/OppoPods/total?style=flat-square)
 [![Platform](https://img.shields.io/badge/Platform-Android-green?style=flat-square&logo=android)](https://android.com)
 [![LSPosed](https://img.shields.io/badge/Framework-LSPosed-blueviolet?style=flat-square)](https://github.com/LSPosed/LSPosed)
