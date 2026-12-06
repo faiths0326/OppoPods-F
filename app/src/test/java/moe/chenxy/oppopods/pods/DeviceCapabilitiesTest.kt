@@ -30,6 +30,26 @@ class DeviceCapabilitiesTest {
     }
 
     @Test
+    fun `gesture options and cycle sharing come from each model`() {
+        for (name in listOf("OPPO Enco X4", "OnePlus Buds Pro 4")) {
+            val gestures = capabilities(name).gestures
+            val hold = gestures.rows.single { it.editsNoiseCycle }
+            assertEquals(listOf(0, 8, 3, 17), hold.functions)
+            assertEquals(4, hold.wireAction)
+            assertEquals(listOf(1, 11, 2, 0), gestures.noiseModes.map { it.index })
+            assertEquals(3, gestures.cycleType(1))
+            assertEquals(4, gestures.cycleType(2))
+        }
+
+        val free4 = capabilities("OPPO Enco Free4").gestures
+        assertTrue(free4.rows.single { it.editsNoiseCycle }.functions.isEmpty())
+        assertEquals(1, free4.cycleType(1))
+        assertEquals(1, free4.cycleType(2))
+        assertTrue(capabilities("OnePlus Buds Clip").gestures.noiseModes.isEmpty())
+        assertTrue(DeviceModelRegistry.parse(JSONObject()).gestures.rows.isEmpty())
+    }
+
+    @Test
     fun `blank names and model prefixes do not resolve`() {
         for (name in listOf(null, "", "   ", "---", "OPPO Enco Fre", "OPPO Enco Boh")) {
             assertNull(DeviceModelRegistry.findByName(entries, name))
@@ -56,6 +76,18 @@ class DeviceCapabilitiesTest {
         ).forEach { (name, productId) ->
             assertEquals(productId, capabilities(name).modelId)
         }
+    }
+
+    @Test
+    fun `find earbuds recognizes both catalog flags`() {
+        assertTrue(capabilities("OPPO Enco X4").findEarbudsSupported)
+        for (flag in listOf("heyFindDevice", "findDevice")) {
+            val entry = JSONObject().put("function", JSONObject().put(flag, 1))
+            assertTrue(DeviceModelRegistry.parse(entry).findEarbudsSupported)
+            entry.getJSONObject("function").put(flag, 0)
+            assertFalse(DeviceModelRegistry.parse(entry).findEarbudsSupported)
+        }
+        assertFalse(DeviceModelRegistry.parse(JSONObject()).findEarbudsSupported)
     }
 
     @Test

@@ -24,7 +24,7 @@ android {
         minSdk = 35
         targetSdk = 36
         versionCode = 28
-        versionName = "v1.0.1-release"
+        versionName = "v1.0.2-release"
     }
 
     buildTypes {
@@ -115,8 +115,11 @@ dependencies {
 
     // MIUIX
     implementation(libs.miuix)
+    implementation(libs.lottie.compose)
+    // Lottie's Okio dependency references javax.annotation.Nullable.
+    runtimeOnly(libs.jsr305)
     implementation(libs.miuix.preference)
-    implementation(libs.miuix.icons)
+    implementation(libs.miuix.icons.symbol)
     implementation(libs.miuix.blur)
     implementation(libs.miuix.glass)
     implementation(libs.miuix.nav)

@@ -18,7 +18,12 @@ import moe.chenxy.oppopods.hook.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import moe.chenxy.oppopods.BuildConfig
@@ -49,14 +54,23 @@ object RfcommController {
     private const val HI_RES_WRITE_WINDOW_MS = 2_000L
     /** Minimum spacing between two single-feature Hi-Res queries. */
     private const val HI_RES_QUERY_MIN_INTERVAL_MS = 300L
+    private const val SPATIAL_HANDSHAKE_WAIT_MS = 750L
+
+    private class SpatialAudioSession(val socket: BluetoothSocket) {
+        val supportsSpatialType = MutableStateFlow<Boolean?>(null)
+    }
 
     // Basic Objects
     @Volatile
     private var socket: BluetoothSocket? = null
     @Volatile
+    private var spatialAudioSession: SpatialAudioSession? = null
+    @Volatile
     private var socketWithBattery: BluetoothSocket? = null
     @Volatile
     private var calibrationEngine: CalibrationEngine? = null
+    @Volatile
+    private var findEarbudsController: FindEarbudsController? = null
     private val writeLock = Any()
     private var mContext: Context? = null
     lateinit var mDevice: BluetoothDevice
@@ -79,6 +93,7 @@ object RfcommController {
     private var currentSmartAncLevel: Int = -1
     private var currentGameMode: Boolean = false
     private var currentTransparencyVocalEnhancement: Boolean = false
+    @Volatile
     private var currentSpatialAudioMode: Int = SpatialAudioMode.OFF
     /** -1 = unknown; otherwise the device protocol index of the selected preset. */
     private var currentEqPreset: Int = -1
@@ -196,10 +211,29 @@ object RfcommController {
     }
 
     private fun changeUISpatialAudioStatus(mode: Int) {
-        sendAppStatusBroadcast(OppoPodsAction.ACTION_PODS_SPATIAL_AUDIO_CHANGED) {
-            this.putExtra("mode", mode)
+        sendAppStatusBroadcast(OppoPodsAction.ACTION_PODS_SPATIAL_AUDIO_CHANGED, forConnectionPopup = true) {
+            putExtra("mode", mode)
+        }
+        sendMiLinkStatus(OppoPodsAction.ACTION_PODS_SPATIAL_AUDIO_CHANGED) {
+            putExtra("mode", mode)
         }
     }
+
+    private fun broadcastSpatialAudioCapability() {
+        if (!::mDevice.isInitialized) return
+        val ctx = mContext ?: return
+        val productId = currentProductId
+        val model = DeviceModelRegistry.byProductId(ctx, productId)
+            ?: DeviceModelRegistry.byDeviceName(ctx, mDevice.name ?: cachedDeviceName)
+            ?: return
+        sendMiLinkStatus(OppoPodsAction.ACTION_PODS_SPATIAL_AUDIO_CAPABILITY_CHANGED) {
+            putExtra(OppoPodsAction.EXTRA_SUPPORTS_SPATIAL_AUDIO, model.spatialAudioSupported)
+            putExtra("product_id", productId)
+        }
+    }
+
+    private fun sendMiLinkStatus(action: String, fill: Intent.() -> Unit = {}) =
+        sendExternalPodsStatusBroadcast(action, listOf("com.milink.service"), fill)
 
     private fun changeUIEqPreset(presetId: Int) {
         sendAppStatusBroadcast(OppoPodsAction.ACTION_PODS_EQ_PRESET_CHANGED) {
@@ -246,9 +280,13 @@ object RfcommController {
                 changeUIGameModeStatus(currentGameMode)
                 changeUITransparencyVocalEnhancementStatus(currentTransparencyVocalEnhancement)
                 changeUISpatialAudioStatus(currentSpatialAudioMode)
+                broadcastSpatialAudioCapability()
                 changeUIEqPreset(currentEqPreset)
                 changeUIDualDeviceConnectionStatus(currentDualDeviceConnection)
                 changeUIHiResStatus(currentHiRes)
+                if (::mDevice.isInitialized) {
+                    broadcastFindEarbudsState(mDevice.address, findEarbudsController?.state ?: FindEarbudsState.IDLE)
+                }
                 calibrationEngine?.let { broadcastCalibrationState(it.state.value) }
                 if (::mDevice.isInitialized && currentConnectionState() == "connected") {
                     sendAppStatusBroadcast(OppoPodsAction.ACTION_PODS_CONNECTED) {
@@ -273,6 +311,15 @@ object RfcommController {
                 setANCMode(status)
             }
             OppoPodsAction.ACTION_REFRESH_STATUS -> {
+                if (isConnected) {
+                    sendMiLinkStatus(OppoPodsAction.ACTION_PODS_GAME_MODE_CHANGED) {
+                        putExtra("enabled", currentGameMode)
+                    }
+                }
+                broadcastSpatialAudioCapability()
+                sendMiLinkStatus(OppoPodsAction.ACTION_PODS_SPATIAL_AUDIO_CHANGED) {
+                    putExtra("mode", currentSpatialAudioMode)
+                }
                 queryStatus(immediateReconnect = true)
             }
             OppoPodsAction.ACTION_GAME_MODE_SET -> {
@@ -291,6 +338,10 @@ object RfcommController {
                 setTransparencyVocalEnhancement(enabled)
             }
             OppoPodsAction.ACTION_SPATIAL_AUDIO_SET -> {
+                val address = intent.getStringExtra("address")
+                if (address != null &&
+                    (!::mDevice.isInitialized || !mDevice.address.equals(address, ignoreCase = true))
+                ) return
                 val mode = intent.getIntExtra("mode", SpatialAudioMode.OFF)
                 setSpatialAudioMode(mode)
             }
@@ -316,6 +367,15 @@ object RfcommController {
                     )
                 }.getOrDefault(emptyList())
                 entries.firstOrNull()?.let(::deleteEqPreset)
+            }
+            OppoPodsAction.ACTION_GESTURE_COMMAND -> handleGestureCommand(intent)
+            OppoPodsAction.ACTION_FIND_EARBUDS_SET -> {
+                val address = intent.getStringExtra("address")
+                if (::mDevice.isInitialized && mDevice.address.equals(address, ignoreCase = true) &&
+                    currentConnectionState() == "connected" && currentCapabilities().findEarbudsSupported
+                ) {
+                    findEarbudsController?.setRinging(intent.getBooleanExtra("ring", false))
+                }
             }
             OppoPodsAction.ACTION_DUAL_DEVICE_CONNECTION_SET -> {
                 val enabled = intent.getBooleanExtra("enabled", false)
@@ -627,6 +687,9 @@ object RfcommController {
         reconnectJob?.cancel()
         readerJob?.cancel()
         closeSocketOnly()
+        if (!::mDevice.isInitialized || mDevice.address != device.address) {
+            currentSpatialAudioMode = SpatialAudioMode.OFF
+        }
         mContext = context
         mDevice = device
         mPrefs = prefs
@@ -665,6 +728,8 @@ object RfcommController {
                 this.addAction(OppoPodsAction.ACTION_EQ_PRESET_SAVE)
                 this.addAction(OppoPodsAction.ACTION_EQ_PRESET_DELETE)
                 this.addAction(OppoPodsAction.ACTION_DUAL_DEVICE_CONNECTION_SET)
+                this.addAction(OppoPodsAction.ACTION_FIND_EARBUDS_SET)
+                this.addAction(OppoPodsAction.ACTION_GESTURE_COMMAND)
                 this.addAction(OppoPodsAction.ACTION_HI_RES_SET)
                 this.addAction(OppoPodsAction.ACTION_CYCLE_ANC)
                 this.addAction(OppoPodsAction.ACTION_CONFIG_CHANGED)
@@ -681,6 +746,7 @@ object RfcommController {
         startRoutesScan()
 
         isConnected = true
+        broadcastSpatialAudioCapability()
         changeUIConnectionState("connecting")
 
         connectRfcomm(initialDelayMs = 500L)
@@ -715,9 +781,13 @@ object RfcommController {
         }.onFailure { Log.w(TAG, "Could not deliver connection popup request", it) }
     }
 
-    private fun sendExternalPodsStatusBroadcast(action: String, fill: Intent.() -> Unit = {}) {
+    private fun sendExternalPodsStatusBroadcast(
+        action: String,
+        targetPackages: List<String> = listOf("com.milink.service", "com.xiaomi.bluetooth", "com.android.settings"),
+        fill: Intent.() -> Unit = {},
+    ) {
         val ctx = mContext ?: return
-        listOf("com.milink.service", "com.xiaomi.bluetooth", "com.android.settings").forEach { targetPackage ->
+        targetPackages.forEach { targetPackage ->
             Intent(action).apply {
                 if (::mDevice.isInitialized) {
                     putExtra("address", mDevice.address)
@@ -764,10 +834,19 @@ object RfcommController {
             if (!isConnected || !::mDevice.isInitialized) return@launch
             closeSocketOnly()
             try {
-                val newSocket = createRfcommSocket(mDevice)
-                newSocket.connect()
+                val device = mDevice
+                val newSocket = createRfcommSocket(device)
+                try {
+                    newSocket.connect()
+                    ensureActive()
+                } catch (failure: Exception) {
+                    runCatching { newSocket.close() }
+                    throw failure
+                }
+                val session = SpatialAudioSession(newSocket)
+                spatialAudioSession = session
                 socket = newSocket
-                val address = mDevice.address
+                val address = device.address
                 val connectedAt = artworkConnectedAt
                 val engine = CalibrationEngine(
                     sender = { packet -> sendCalibrationPacket(newSocket, packet) },
@@ -776,6 +855,13 @@ object RfcommController {
                         if (socket === newSocket) broadcastCalibrationState(state, address)
                     },
                 )
+                val finder = FindEarbudsController(
+                    send = { packet -> writePacket(newSocket, packet) },
+                    onStateChanged = { state, failed ->
+                        if (socket === newSocket) broadcastFindEarbudsState(address, state, failed)
+                    },
+                )
+                findEarbudsController = finder
                 calibrationEngine = engine
                 broadcastCalibrationState(engine.state.value, address)
                 reconnectAttempts.set(0)
@@ -784,9 +870,11 @@ object RfcommController {
                 RfcommLog.i(mContext, TAG, "connected uuid=$OPPO_RFCOMM_UUID")
                 changeUIConnectionState("connecting")
 
-                startPacketReader(newSocket, engine)
+                startPacketReader(session, engine, finder)
 
                 delay(300)
+                sendPacketSafe(OppoPackets.buildHandshake(), expectedSocket = newSocket)
+                delay(50)
                 sendPacketSafe(OppoPackets.buildQueryProductId(), "product id query")
                 delay(50)
                 sendPacketSafe(OppoPackets.buildQueryArtworkColor())
@@ -859,7 +947,10 @@ object RfcommController {
         readerJob = null
         val previousSocket = socket
         socket = null
+        spatialAudioSession = null
         socketWithBattery = null
+        findEarbudsController?.close()
+        findEarbudsController = null
         calibrationEngine?.let { engine ->
             calibrationEngine = null
             engine.dispose()
@@ -870,7 +961,12 @@ object RfcommController {
         } catch (_: IOException) {}
     }
 
-    private fun startPacketReader(activeSocket: BluetoothSocket, engine: CalibrationEngine) {
+    private fun startPacketReader(
+        session: SpatialAudioSession,
+        engine: CalibrationEngine,
+        finder: FindEarbudsController,
+    ) {
+        val activeSocket = session.socket
         readerJob?.cancel()
         readerJob = CoroutineScope(Dispatchers.IO).launch {
             val buffer = ByteArray(1024)
@@ -883,12 +979,22 @@ object RfcommController {
                         for (packet in framer.append(buffer, bytesRead)) {
                             if (socket !== activeSocket) break
                             RfcommLog.d(mContext, "RFCOMM/RX", packet.toHexString(HexFormat.UpperCase))
+                            finder.onPacket(packet)
                             engine.onPacket(packet)
+                            if (GestureProtocol.parse(packet) != null) {
+                                if (socket === activeSocket) {
+                                    sendAppStatusBroadcast(OppoPodsAction.ACTION_PODS_GESTURE_REPORT) {
+                                        putExtra("address", mDevice.address)
+                                        putExtra("packet", packet)
+                                    }
+                                }
+                                continue
+                            }
                             if (CalibrationProtocol.isCalibrationEvent(packet)) continue
                             // The existing parsers read the command and payload at fixed offsets.
                             val legacyPacket = if (packet[1].toInt() and 0x80 == 0) packet
                                 else byteArrayOf(packet[0], 0) + packet.copyOfRange(3, packet.size)
-                            handleOppoPacket(legacyPacket)
+                            handleOppoPacket(legacyPacket, session, finder)
                         }
                     } else if (bytesRead == -1) {
                         Log.d(TAG, "RFCOMM stream ended")
@@ -908,11 +1014,21 @@ object RfcommController {
     }
 
     @OptIn(ExperimentalStdlibApi::class)
-    private fun handleOppoPacket(packet: ByteArray) {
+    private fun handleOppoPacket(packet: ByteArray, session: SpatialAudioSession, finder: FindEarbudsController) {
         Log.v(TAG, "Received: ${packet.toHexString(HexFormat.UpperCase)}")
+
+        RemoteCapabilityParser.supportsHeadsetSpatialType(packet)?.let { supported ->
+            session.supportsSpatialType.value = supported
+            Log.d(TAG, "Remote spatial type protocol supported=$supported")
+            if (supported) {
+                sendPacketSafe(OppoPackets.buildQueryHeadsetSpatialType(), expectedSocket = session.socket)
+            }
+            return
+        }
 
         ProductIdParser.parse(packet)?.let { productId ->
             currentProductId = productId
+            broadcastSpatialAudioCapability()
             val model = mContext?.let { DeviceModelRegistry.byProductId(it, productId) }
             gameModeFeatureId = currentCapabilities().gameModeFeatureId
             Log.d(TAG, "Product id received: $productId, model=${model?.modelName ?: "unknown"}")
@@ -1005,14 +1121,15 @@ object RfcommController {
             Log.d(TAG, "Wear status received: $wearResult")
             val previousWearStatus = currentWearStatus
             currentWearStatus = mergeWearStatus(currentWearStatus, wearResult)
+            finder.onWearStatus(currentWearStatus)
             updateWearAudioOutput(previousWearStatus, currentWearStatus)
             changeUIWearStatus(currentWearStatus)
             return
         }
 
-        val spatialAudioResult = SpatialAudioParser.parseModeNotify(packet)
+        val spatialAudioResult = SpatialAudioParser.parseMode(packet)
         if (spatialAudioResult != null) {
-            Log.i(TAG, "Spatial audio mode notify: packet=${packet.toHexString(HexFormat.UpperCase)}, mode=$spatialAudioResult")
+            Log.i(TAG, "Spatial audio mode received: $spatialAudioResult")
             currentSpatialAudioMode = spatialAudioResult
             changeUISpatialAudioStatus(spatialAudioResult)
             return
@@ -1021,14 +1138,16 @@ object RfcommController {
         val spatialAudioSetStatus = SpatialAudioParser.parseSetResponseStatus(packet)
         if (spatialAudioSetStatus != null) {
             Log.i(TAG, "Spatial audio set response: packet=${packet.toHexString(HexFormat.UpperCase)}, status=$spatialAudioSetStatus")
+            if (session.supportsSpatialType.value == true) {
+                sendPacketSafe(OppoPackets.buildQueryHeadsetSpatialType(), expectedSocket = session.socket)
+            }
             return
         }
 
         val spatialSoundSwitchEnabled = SpatialAudioParser.parseSpatialSoundSwitchSetResponse(packet)
         if (spatialSoundSwitchEnabled != null) {
             Log.i(TAG, "Spatial sound switch response: packet=${packet.toHexString(HexFormat.UpperCase)}, enabled=$spatialSoundSwitchEnabled")
-            currentSpatialAudioMode = if (spatialSoundSwitchEnabled) SpatialAudioMode.FIXED else SpatialAudioMode.OFF
-            changeUISpatialAudioStatus(currentSpatialAudioMode)
+            applyLegacySpatialSound(session, spatialSoundSwitchEnabled)
             return
         }
 
@@ -1088,6 +1207,7 @@ object RfcommController {
             Log.i(TAG, "Feature switch push: payload=$raw, parsed=$pushed")
             RfcommLog.i(mContext, TAG, "feature switch push payload=$raw parsed=$pushed")
             pushed[GameModeFeature.HI_RES]?.let { applyHiResState(it, "push") }
+            pushed[GameModeFeature.FREE4_SPATIAL_SOUND]?.let { applyLegacySpatialSound(session, it) }
             pushed[GameModeFeature.DUAL_DEVICE_CONNECTION]?.let { enabled ->
                 currentDualDeviceConnection = enabled
                 changeUIDualDeviceConnectionStatus(enabled)
@@ -1103,6 +1223,7 @@ object RfcommController {
         // Try parse as batch query response for switch features (Cmd=0x810D).
         val switchFeatureStatus = GameModeParser.parseStatus(packet)
         if (switchFeatureStatus != null) {
+            switchFeatureStatus.spatialSoundEnabled?.let { applyLegacySpatialSound(session, it) }
             val preferredGameMode = if (gameModeFeatureId == GameModeFeature.MAIN) {
                 switchFeatureStatus.mainEnabled
             } else {
@@ -1172,7 +1293,11 @@ object RfcommController {
                 }
                 return
             }
-            if (setFeatureResult.featureId == gameModeFeatureId && setFeatureResult.value != null) {
+            if (setFeatureResult.featureId == GameModeFeature.FREE4_SPATIAL_SOUND) {
+                if (setFeatureResult.status == 0 && setFeatureResult.value != null) {
+                    applyLegacySpatialSound(session, setFeatureResult.value == 0x01)
+                }
+            } else if (setFeatureResult.featureId == gameModeFeatureId && setFeatureResult.value != null) {
                 currentGameMode = setFeatureResult.value == 0x01
                 lastGameModeStatusUpdateMs = SystemClock.elapsedRealtime()
                 changeUIGameModeStatus(currentGameMode)
@@ -1239,12 +1364,62 @@ object RfcommController {
         MediaControl.mContext = null
     }
 
+    private fun broadcastFindEarbudsState(address: String, state: FindEarbudsState, failed: Boolean = false) {
+        sendAppStatusBroadcast(OppoPodsAction.ACTION_PODS_FIND_EARBUDS_STATE) {
+            putExtra("address", address)
+            putExtra("state", state.name)
+            putExtra("failed", failed)
+        }
+    }
+
     private fun broadcastCalibrationState(state: CalibrationState?, address: String = mDevice.address) {
         sendAppStatusBroadcast(OppoPodsAction.ACTION_PODS_CALIBRATION_STATE) {
             putExtra("address", address)
             putExtra(OppoPodsAction.EXTRA_CALIBRATION_JSON, state?.let {
                 Json.encodeToString(CalibrationState.serializer(), it)
             })
+        }
+    }
+
+    private fun handleGestureCommand(intent: Intent) {
+        val activeSocket = socket ?: return
+        if (currentConnectionState() != "connected" || !::mDevice.isInitialized ||
+            !mDevice.address.equals(intent.getStringExtra("address"), ignoreCase = true)
+        ) return
+        val capability = currentCapabilities().gestures
+        if (capability.rows.isEmpty()) return
+        val side = intent.getIntExtra("side", 0)
+        val packets = when (intent.getStringExtra("command")) {
+            "query" -> buildList {
+                if (capability.rows.any { it.functions.isNotEmpty() }) add(GestureProtocol.queryFunctions())
+                if (capability.noiseModes.isNotEmpty()) {
+                    add(GestureProtocol.queryCycle(capability.cycleType(1)))
+                    if (!capability.sharedCycle) add(GestureProtocol.queryCycle(capability.cycleType(2)))
+                }
+            }
+            "function" -> {
+                val action = intent.getIntExtra("action", 0)
+                val isCall = intent.getBooleanExtra("call", false)
+                val function = intent.getIntExtra("function", -1)
+                val row = capability.rows.firstOrNull { it.action == action && it.isCall == isCall } ?: return
+                if (side !in 1..2 || function !in row.functions) return
+                listOf(GestureProtocol.setFunction(row, side, function), GestureProtocol.queryFunctions())
+            }
+            "cycle" -> {
+                val mask = intent.getIntExtra("mask", 0)
+                if (side !in 1..2 || !capability.supportsCycle(mask)) return
+                val type = capability.cycleType(side)
+                listOf(GestureProtocol.setCycle(type, mask), GestureProtocol.queryCycle(type))
+            }
+            else -> return
+        }
+        markAppUiActive()
+        val isWrite = intent.getStringExtra("command") != "query"
+        CoroutineScope(Dispatchers.IO).launch {
+            packets.forEachIndexed { index, packet ->
+                if (index > 0) delay(if (isWrite) 250L else 50L)
+                sendPacketSafe(packet, expectedSocket = activeSocket)
+            }
         }
     }
 
@@ -1306,16 +1481,22 @@ object RfcommController {
         activeSocket.outputStream.flush()
     }
 
-    private fun sendPacketSafe(packet: ByteArray, requestReason: String? = null) {
+    private fun sendPacketSafe(
+        packet: ByteArray,
+        requestReason: String? = null,
+        expectedSocket: BluetoothSocket? = null,
+    ) {
+        if (expectedSocket != null && socket !== expectedSocket) return
         if (requestReason != null) reconnectNowForRequest(requestReason)
         try {
-            val currentSocket = socket ?: run {
+            val currentSocket = expectedSocket ?: socket ?: run {
                 RfcommLog.w(mContext, "RFCOMM/TX", "socket null: ${packet.toHexString(HexFormat.UpperCase)}")
                 scheduleReconnect("socket null before send", immediate = requestReason != null)
                 return
             }
             writePacket(currentSocket, packet)
         } catch (e: IOException) {
+            if (expectedSocket != null && socket !== expectedSocket) return
             Log.e(TAG, "Send packet failed", e)
             RfcommLog.e(mContext, TAG, "send failed: ${e.message.orEmpty()}")
             scheduleReconnect("send error", immediate = requestReason != null)
@@ -1387,30 +1568,50 @@ object RfcommController {
 
     fun setSpatialAudioMode(mode: Int) {
         val normalizedMode = mode.coerceIn(SpatialAudioMode.OFF, SpatialAudioMode.HEAD_TRACKING)
-        val capabilities = currentCapabilities()
-        val packet = if (capabilities.spatialSoundSwitchSupported) {
-            Enums.spatialSoundSwitchPacket(normalizedMode != SpatialAudioMode.OFF)
-        } else {
-            Enums.spatialAudioPacket(normalizedMode)
-        }
-        Log.i(TAG, "setSpatialAudioMode: $normalizedMode, packet=${packet.toHexString(HexFormat.UpperCase)}")
-        currentSpatialAudioMode = normalizedMode
-        changeUISpatialAudioStatus(normalizedMode)
-        // Devices that advertise spatialHiResMutex drop the Hi-Res link once spatial audio is on.
-        val dropHiRes = normalizedMode != SpatialAudioMode.OFF && capabilities.spatialHiResMutex && currentHiRes
-        if (dropHiRes) {
-            currentHiRes = false
-            changeUIHiResStatus(false)
+        val session = spatialAudioSession ?: run {
+            reconnectNowForRequest("spatial audio control")
+            changeUISpatialAudioStatus(currentSpatialAudioMode)
+            return
         }
         CoroutineScope(Dispatchers.IO).launch {
-            sendPacketSafe(packet, "spatial audio control")
+            val supportsSpatialType = withTimeoutOrNull(SPATIAL_HANDSHAKE_WAIT_MS) {
+                session.supportsSpatialType.filterNotNull().first()
+            } == true
+            if (socket !== session.socket) return@launch
+            val capabilities = currentCapabilities()
+            val effectiveMode = SpatialAudioMode.forControl(
+                normalizedMode, supportsSpatialType, capabilities.spatialAudioSupported,
+            )
+            val packet = if (supportsSpatialType) {
+                Enums.spatialAudioPacket(effectiveMode)
+            } else {
+                Enums.spatialSoundSwitchPacket(effectiveMode != SpatialAudioMode.OFF)
+            }
+            Log.i(TAG, "setSpatialAudioMode: requested=$normalizedMode effective=$effectiveMode")
+            currentSpatialAudioMode = effectiveMode
+            changeUISpatialAudioStatus(effectiveMode)
+            // Models with the spatial/Hi-Res mutex drop Hi-Res when spatial audio is enabled.
+            val dropHiRes = effectiveMode != SpatialAudioMode.OFF && capabilities.spatialHiResMutex && currentHiRes
+            if (dropHiRes) {
+                currentHiRes = false
+                changeUIHiResStatus(false)
+            }
+            sendPacketSafe(packet, expectedSocket = session.socket)
             if (dropHiRes) {
                 delay(150)
-                writeHiRes(false)
-                delay(350)
-                queryHiRes(force = true)
+                if (socket === session.socket && currentSpatialAudioMode != SpatialAudioMode.OFF) {
+                    writeHiRes(false, session.socket)
+                    delay(350)
+                }
+                if (socket === session.socket) queryHiRes(force = true, expectedSocket = session.socket)
             }
         }
+    }
+
+    private fun applyLegacySpatialSound(session: SpatialAudioSession, enabled: Boolean) {
+        if (session.supportsSpatialType.value == true || socket !== session.socket) return
+        currentSpatialAudioMode = if (enabled) SpatialAudioMode.FIXED else SpatialAudioMode.OFF
+        changeUISpatialAudioStatus(currentSpatialAudioMode)
     }
 
     fun setEqPreset(presetId: Int) {
@@ -1514,19 +1715,19 @@ object RfcommController {
         }
     }
 
-    private fun writeHiRes(enabled: Boolean) {
+    private fun writeHiRes(enabled: Boolean, expectedSocket: BluetoothSocket? = null) {
         lastHiResWriteMs = SystemClock.elapsedRealtime()
-        sendPacketSafe(Enums.hiResPacket(enabled), "hi-res audio control")
+        sendPacketSafe(Enums.hiResPacket(enabled), "hi-res audio control", expectedSocket)
     }
 
     /** Single-feature 0x010D query for Hi-Res; only sent for models that advertise it. */
-    private suspend fun queryHiRes(force: Boolean) {
+    private suspend fun queryHiRes(force: Boolean, expectedSocket: BluetoothSocket? = null) {
         if (!currentCapabilities().hiResSupported) return
         val now = SystemClock.elapsedRealtime()
         if (!force && hiResStateKnown) return
         if (now - lastHiResQueryMs < HI_RES_QUERY_MIN_INTERVAL_MS) return
         lastHiResQueryMs = now
-        sendPacketSafe(Enums.hiResQueryPacket())
+        sendPacketSafe(Enums.hiResQueryPacket(), expectedSocket = expectedSocket)
     }
 
     private fun applyHiResState(enabled: Boolean, source: String) {
@@ -1607,6 +1808,10 @@ object RfcommController {
     private suspend fun sendStatusQueryPackets(immediateReconnect: Boolean = true) {
         val reason = if (immediateReconnect) "status query" else null
         sendPacketSafe(Enums.QUERY_STATUS, reason)
+        spatialAudioSession?.takeIf { it.supportsSpatialType.value == true }?.let { session ->
+            delay(50)
+            sendPacketSafe(OppoPackets.buildQueryHeadsetSpatialType(), expectedSocket = session.socket)
+        }
         delay(50)
         sendPacketSafe(Enums.QUERY_BATTERY, reason)
         delay(50)
@@ -1677,7 +1882,7 @@ object RfcommController {
         }, BluetoothProfile.HEADSET)
 
         for (route in routes) {
-            if (route.type == MediaRoute2Info.TYPE_BLUETOOTH_A2DP && route.name == device!!.name) {
+            if ((route.type == MediaRoute2Info.TYPE_BLUETOOTH_A2DP || route.type == MediaRoute2Info.TYPE_BLE_HEADSET) && route.name == device!!.name) {
                 Log.d(TAG, "found bt route $route")
                 mediaRouter.transferTo(route)
             }

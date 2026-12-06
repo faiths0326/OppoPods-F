@@ -4,7 +4,9 @@ import android.content.Context
 
 data class DeviceCapabilities(
     val adaptiveSupported: Boolean,
+    /** The model whitelist exposes the head-tracking option. */
     val spatialAudioSupported: Boolean,
+    /** The model whitelist exposes spatial effects as a two-state control. */
     val spatialSoundSwitchSupported: Boolean,
     val ancImplementation: AncImplementation,
     val dualDeviceSupported: Boolean = false,
@@ -18,6 +20,8 @@ data class DeviceCapabilities(
     val hiResLossless: Boolean = false,
     val spatialHiResMutex: Boolean = false,
     val calibration: CalibrationCapability = CalibrationCapability(),
+    val findEarbudsSupported: Boolean = false,
+    val gestures: GestureCapability = GestureCapability(),
 )
 
 @kotlinx.serialization.Serializable
@@ -74,5 +78,7 @@ fun detectDeviceCapabilities(
         hiResLossless = detected?.hiResLossless == true,
         spatialHiResMutex = detected?.spatialHiResMutex == true,
         calibration = detected?.calibration ?: CalibrationCapability(),
+        findEarbudsSupported = detected?.findEarbudsSupported == true,
+        gestures = detected?.gestures ?: GestureCapability(),
     )
 }
