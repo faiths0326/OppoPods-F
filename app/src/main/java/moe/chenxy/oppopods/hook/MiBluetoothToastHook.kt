@@ -14,6 +14,7 @@ import android.graphics.BitmapFactory
 import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.os.Looper
+import android.os.SystemClock
 import com.xzakota.hyper.notification.focus.FocusNotification
 import moe.chenxy.oppopods.artwork.PodImageLoader
 import moe.chenxy.oppopods.utils.SystemApisUtils
@@ -225,36 +226,61 @@ object MiBluetoothToastHook : HookContext() {
             if (notificationReceiverRegistered) return
             var lastNotification: Pair<BluetoothDevice, BatteryParams>? = null
             var lastQuickActions = ConfigManager.current().focusNotificationQuickActions
+            val batteryIsland = ConnectionBatteryIslandState()
+
+            fun deviceName(device: BluetoothDevice): String? = runCatching {
+                device.alias?.takeIf { it.isNotBlank() } ?: device.name
+            }.getOrNull()
+
+            fun showBatteryIsland(update: ConnectionBatteryIslandState.DisplayUpdate, address: String, name: String?) {
+                if (!update.battery.hasReadings) {
+                    batteryIsland.hide()
+                    ConnectionBatteryIsland.cancel(context)
+                    return
+                }
+                if (ConnectionBatteryIsland.show(context, prefs, update, address, name)) {
+                    batteryIsland.onShown(update)
+                }
+            }
+
             val broadcastReceiver = object : BroadcastReceiver() {
                         override fun onReceive(p0: Context?, p1: Intent?) {
-                            if (p1?.action == "chen.action.oppopods.sendstrongtoast") {
-                                val config = ConfigManager.current()
-                                if (!config.showConnectionBatteryIsland) return
+                            if (p1?.action == "chen.action.oppopods.updatepodsnotification") {
                                 val batteryParams = p1.getParcelableExtra("batteryParams", BatteryParams::class.java) ?: return
-                                ConnectionBatteryIsland.show(
-                                    context = context,
-                                    prefs = prefs,
-                                    batteryParams = batteryParams,
-                                    address = p1.getStringExtra("address").orEmpty(),
-                                    durationSeconds = config.temporaryBatteryIslandDurationSeconds,
-                                    deviceName = p1.getStringExtra("deviceName"),
-                                )
-                            } else if (p1?.action == "chen.action.oppopods.updatepodsnotification") {
-                                val batteryParams = p1.getParcelableExtra<BatteryParams>("batteryParams", BatteryParams::class.java)
-                                val device = p1.getParcelableExtra("device", BluetoothDevice::class.java)
+                                val device = p1.getParcelableExtra("device", BluetoothDevice::class.java) ?: return
                                 val config = ConfigManager.current()
+                                val address = device.address
+                                val update = batteryIsland.onBatteryReport(
+                                    deviceAddress = address,
+                                    battery = batteryParams,
+                                    onConnection = p1.getBooleanExtra(OppoPodsAction.EXTRA_BATTERY_ISLAND_ON_CONNECTION, false),
+                                    partialReport = p1.getBooleanExtra(OppoPodsAction.EXTRA_PARTIAL_BATTERY_REPORT, false),
+                                    enabled = config.showConnectionBatteryIsland,
+                                    nowMs = SystemClock.elapsedRealtime(),
+                                    durationMs = config.temporaryBatteryIslandDurationSeconds * 1_000L,
+                                )
+                                if (update != null) showBatteryIsland(update, address, deviceName(device))
                                 if (!config.focusNotification) {
-                                    device?.let { cancelNotification(it, context) }
+                                    cancelNotification(device, context)
                                     lastNotification = null
                                     return
                                 }
-                                if (device == null || batteryParams == null) return
                                 lastNotification = device to batteryParams
                                 lastQuickActions = config.focusNotificationQuickActions
                                 createPodsNotification(device, context, batteryParams, lastQuickActions)
+                            } else if (p1?.action == OppoPodsAction.ACTION_PODS_WEAR_STATUS_CHANGED) {
+                                if (!p1.getBooleanExtra(OppoPodsAction.EXTRA_CASE_BATTERY_UNAVAILABLE, false)) return
+                                val address = p1.getStringExtra("address") ?: return
+                                val update = batteryIsland.onCaseUnavailable(
+                                    address, ConfigManager.showConnectionBatteryIsland(), SystemClock.elapsedRealtime(),
+                                )
+                                if (update != null) showBatteryIsland(update, address, p1.getStringExtra("device_name"))
                             } else if (p1?.action == OppoPodsAction.ACTION_CONFIG_CHANGED) {
                                 val config = ConfigManager.refreshFromPrefs(prefs)
-                                if (!config.showConnectionBatteryIsland) ConnectionBatteryIsland.cancel(context)
+                                if (!config.showConnectionBatteryIsland) {
+                                    batteryIsland.hide()
+                                    ConnectionBatteryIsland.cancel(context)
+                                }
                                 if (!config.focusNotification) {
                                     lastNotification?.first?.let { cancelNotification(it, context) }
                                     lastNotification = null
@@ -266,10 +292,12 @@ object MiBluetoothToastHook : HookContext() {
                                     }
                                 }
                             } else if (p1?.action == "chen.action.oppopods.cancelpodsnotification") {
-                                val device = p1.getParcelableExtra("device", BluetoothDevice::class.java) as BluetoothDevice
+                                val device = p1.getParcelableExtra("device", BluetoothDevice::class.java) ?: return
                                 cancelNotification(device, context)
                                 if (lastNotification?.first == device) lastNotification = null
-                                ConnectionBatteryIsland.cancel(context)
+                                if (batteryIsland.shouldCancelOnDisconnect(device.address, SystemClock.elapsedRealtime())) {
+                                    ConnectionBatteryIsland.cancel(context)
+                                }
                             } else if (p1?.action == OppoPodsAction.ACTION_PODS_ANC_CHANGED) {
                                 // 同步耳机实际 ANC 状态到本地缓存，确保下次循环切换时状态准确
                                 localAncMode = p1.getIntExtra("status", 1)
@@ -297,13 +325,13 @@ object MiBluetoothToastHook : HookContext() {
                         }
                     }
 
-            val intentFilter = IntentFilter("chen.action.oppopods.sendstrongtoast")
-            intentFilter.addAction("chen.action.oppopods.updatepodsnotification")
+            val intentFilter = IntentFilter("chen.action.oppopods.updatepodsnotification")
             intentFilter.addAction("chen.action.oppopods.cancelpodsnotification")
             intentFilter.addAction(OppoPodsAction.ACTION_CONFIG_CHANGED)
             intentFilter.addAction(OppoPodsAction.ACTION_CYCLE_ANC)
             intentFilter.addAction(OppoPodsAction.ACTION_PODS_CONNECTED)
             intentFilter.addAction(OppoPodsAction.ACTION_PODS_DISCONNECTED)
+            intentFilter.addAction(OppoPodsAction.ACTION_PODS_WEAR_STATUS_CHANGED)
             intentFilter.addAction(OppoPodsAction.ACTION_PODS_ANC_CHANGED)
             context.registerReceiver(broadcastReceiver, intentFilter, Context.RECEIVER_EXPORTED)
             notificationReceiverRegistered = true

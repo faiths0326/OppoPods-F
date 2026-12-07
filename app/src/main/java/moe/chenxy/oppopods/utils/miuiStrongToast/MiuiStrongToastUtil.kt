@@ -17,6 +17,7 @@ import moe.chenxy.oppopods.utils.SystemApisUtils.isHyperOS
 import moe.chenxy.oppopods.utils.miuiStrongToast.data.BatteryParams
 import moe.chenxy.oppopods.utils.miuiStrongToast.data.IconParams
 import moe.chenxy.oppopods.utils.miuiStrongToast.data.Left
+import moe.chenxy.oppopods.utils.miuiStrongToast.data.OppoPodsAction
 import moe.chenxy.oppopods.utils.miuiStrongToast.data.Right
 import moe.chenxy.oppopods.utils.miuiStrongToast.data.StringToastBean
 import moe.chenxy.oppopods.utils.miuiStrongToast.data.TextParams
@@ -53,32 +54,18 @@ object MiuiStrongToastUtil {
         }
     }
 
-    fun showPodsBatteryToastByMiuiBt(
-        context: Context,
-        batteryParams: BatteryParams,
-        device: BluetoothDevice? = null,
-    ) {
-        val intent = Intent("chen.action.oppopods.sendstrongtoast")
-        intent.putExtra("address", device?.address.orEmpty())
-        intent.putExtra("batteryParams", batteryParams)
-        val deviceName = try {
-            device?.alias?.takeIf { it.isNotBlank() } ?: device?.name
-        } catch (_: SecurityException) {
-            null
-        }
-        intent.putExtra("deviceName", deviceName)
-        intent.`package` = "com.xiaomi.bluetooth"
-        context.sendBroadcast(intent)
-    }
-
     fun showPodsNotificationByMiuiBt(
         context: Context,
         batteryParams: BatteryParams,
         device: BluetoothDevice,
+        onConnection: Boolean,
+        partialReport: Boolean,
     ) {
         val intent = Intent("chen.action.oppopods.updatepodsnotification")
         intent.putExtra("batteryParams", batteryParams)
         intent.putExtra("device", device)
+        intent.putExtra(OppoPodsAction.EXTRA_BATTERY_ISLAND_ON_CONNECTION, onConnection)
+        intent.putExtra(OppoPodsAction.EXTRA_PARTIAL_BATTERY_REPORT, partialReport)
         intent.`package` = "com.xiaomi.bluetooth"
         context.sendBroadcast(intent)
     }

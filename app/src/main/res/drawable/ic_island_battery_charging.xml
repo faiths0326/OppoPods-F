@@ -1,0 +1,12 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="10dp"
+    android:height="10dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <path
+        android:fillColor="@color/island_battery_charging"
+        android:strokeColor="#B8000000"
+        android:strokeWidth="0.8"
+        android:strokeLineJoin="round"
+        android:pathData="M9.4,1 L2.8,9.2 H7.2 L6.6,15 L13.2,6.8 H8.8 Z" />
+</vector>
