@@ -55,6 +55,7 @@ object RfcommController {
     /** Minimum spacing between two single-feature Hi-Res queries. */
     private const val HI_RES_QUERY_MIN_INTERVAL_MS = 300L
     private const val SPATIAL_HANDSHAKE_WAIT_MS = 750L
+    private const val CASE_BATTERY_REFRESH_DELAY_MS = 250L
 
     private class SpatialAudioSession(val socket: BluetoothSocket) {
         val supportsSpatialType = MutableStateFlow<Boolean?>(null)
@@ -116,6 +117,7 @@ object RfcommController {
     private var autoGameModeJob: kotlinx.coroutines.Job? = null
     private var lastKnownCaseBattery: Int = 0
     private var lastKnownCaseCharging: Boolean = false
+    private var pendingInitialCaseBattery: BatteryParser.BatteryInfo? = null
     private var cachedDeviceName: String = ""
     @Volatile
     private var currentProductId: String? = null
@@ -146,6 +148,7 @@ object RfcommController {
     private var connectionJob: kotlinx.coroutines.Job? = null
     private var reconnectJob: kotlinx.coroutines.Job? = null
     private var readerJob: kotlinx.coroutines.Job? = null
+    private var caseBatteryRefreshJob: kotlinx.coroutines.Job? = null
     private val reconnectAttempts = AtomicInteger(0)
     private var reconnectPending = false
     private val OPPO_RFCOMM_UUID: UUID = UUID.fromString("0000079A-D102-11E1-9B23-00025B00A5A5")
@@ -181,13 +184,14 @@ object RfcommController {
 
     private var currentWearStatus = WearStatus()
 
-    private fun changeUIWearStatus(status: WearStatus) {
+    private fun changeUIWearStatus(status: WearStatus, caseBatteryUnavailable: Boolean = false) {
         sendAppStatusBroadcast(OppoPodsAction.ACTION_PODS_WEAR_STATUS_CHANGED) {
             if (::mDevice.isInitialized) this.putExtra("address", mDevice.address)
             putWearStatusExtras(status)
         }
         sendExternalPodsStatusBroadcast(OppoPodsAction.ACTION_PODS_WEAR_STATUS_CHANGED) {
             putWearStatusExtras(status)
+            if (caseBatteryUnavailable) putExtra(OppoPodsAction.EXTRA_CASE_BATTERY_UNAVAILABLE, true)
         }
     }
 
@@ -511,7 +515,9 @@ object RfcommController {
     }
 
     @OptIn(ExperimentalStdlibApi::class)
-    fun handleBatteryChanged(result: BatteryParser.BatteryResult) {
+    fun handleBatteryChanged(result: BatteryParser.BatteryResult, partialReport: Boolean = false) {
+        val shouldShowToast = !mShowedConnectedToast
+        val caseReading = result.case ?: pendingInitialCaseBattery.takeIf { shouldShowToast && partialReport }
         val left = PodParams(
             result.left?.level ?: 0,
             result.left?.isCharging == true,
@@ -524,12 +530,12 @@ object RfcommController {
             result.right != null,
             0
         )
-        val case = if (result.case != null) {
-            lastKnownCaseBattery = result.case.level
-            lastKnownCaseCharging = result.case.isCharging
+        val case = if (caseReading != null) {
+            lastKnownCaseBattery = caseReading.level
+            lastKnownCaseCharging = caseReading.isCharging
             PodParams(
-                result.case.level,
-                result.case.isCharging,
+                caseReading.level,
+                caseReading.isCharging,
                 true,
                 0
             )
@@ -542,14 +548,17 @@ object RfcommController {
             )
         }
 
-        Log.v(TAG, "batt left ${left.battery} right ${right.battery} case ${case.battery}")
+        Log.v(TAG, "batt left ${left.battery} ${left.isCharging} right ${right.battery} ${right.isCharging} case ${case.battery} ${case.isCharging}")
 
-        val shouldShowToast = !mShowedConnectedToast
         if (shouldShowToast) {
-            // Wait until at least one connected ear has valid battery data
-            val hasValidData = (left.isConnected && left.battery > 0) ||
-                    (right.isConnected && right.battery > 0)
-            if (!hasValidData) return
+            // Some buds report the box first when the lid opens, then send their own levels.
+            val hasValidData = (left.isConnected && left.battery in 1..100) ||
+                    (right.isConnected && right.battery in 1..100)
+            if (!hasValidData) {
+                pendingInitialCaseBattery = caseReading?.takeIf { it.level in 0..100 }
+                return
+            }
+            pendingInitialCaseBattery = null
         }
 
         val batteryParams = BatteryParams(left, right, case)
@@ -572,12 +581,11 @@ object RfcommController {
                 putExtra("product_id", currentProductId)
             }
             showConnectionPopup(batteryParams)
-            if (ConfigManager.showConnectionBatteryIsland()) {
-                MiuiStrongToastUtil.showPodsBatteryToastByMiuiBt(mContext!!, batteryParams, mDevice)
-            }
             mShowedConnectedToast = true
         }
-        MiuiStrongToastUtil.showPodsNotificationByMiuiBt(mContext!!, batteryParams, mDevice)
+        MiuiStrongToastUtil.showPodsNotificationByMiuiBt(
+            mContext ?: return, batteryParams, mDevice, onConnection = shouldShowToast, partialReport = partialReport,
+        )
         changeUIBatteryStatus(batteryParams)
 
         lastTempBatt = if (left.isConnected && right.isConnected)
@@ -700,6 +708,7 @@ object RfcommController {
         currentBatteryParams = BatteryParams()
         lastKnownCaseBattery = 0
         lastKnownCaseCharging = false
+        pendingInitialCaseBattery = null
         currentProductId = null
         artworkColor = null
         artworkConnectedAt = System.currentTimeMillis()
@@ -945,6 +954,9 @@ object RfcommController {
     private fun closeSocketOnly() {
         readerJob?.cancel()
         readerJob = null
+        caseBatteryRefreshJob?.cancel()
+        caseBatteryRefreshJob = null
+        pendingInitialCaseBattery = null
         val previousSocket = socket
         socket = null
         spatialAudioSession = null
@@ -1112,7 +1124,11 @@ object RfcommController {
         // Try parse as active battery report (unsolicited, Cmd=0x0204, type=0x01)
         val activeResult = BatteryParser.parseActiveReport(packet)
         if (activeResult != null) {
-            handleBatteryChanged(activeResult)
+            val caseOmitted = activeResult.case == null && ::currentBatteryParams.isInitialized &&
+                currentBatteryParams.case?.isConnected == true
+            handleBatteryChanged(activeResult, partialReport = true)
+            // A partial report omitting the box can also be the first report after closing the lid.
+            if (caseOmitted) scheduleCaseBatteryRefresh(session.socket)
             return
         }
 
@@ -1123,7 +1139,10 @@ object RfcommController {
             currentWearStatus = mergeWearStatus(currentWearStatus, wearResult)
             finder.onWearStatus(currentWearStatus)
             updateWearAudioOutput(previousWearStatus, currentWearStatus)
-            changeUIWearStatus(currentWearStatus)
+            val caseBatteryUnavailable = wearResult.case == WearState.DISCONNECTED
+            if (caseBatteryUnavailable) pendingInitialCaseBattery = null
+            changeUIWearStatus(currentWearStatus, caseBatteryUnavailable)
+            refreshBatteryAfterCaseChange(previousWearStatus, currentWearStatus, session.socket)
             return
         }
 
@@ -1787,6 +1806,25 @@ object RfcommController {
             sendPacketSafe(packet, "anc control")
             delay(350)
             sendStatusQueryPackets(immediateReconnect = false)
+        }
+    }
+
+    private fun refreshBatteryAfterCaseChange(previous: WearStatus, current: WearStatus, activeSocket: BluetoothSocket) {
+        val leftChanged = (previous.left == WearState.IN_CASE) != (current.left == WearState.IN_CASE)
+        val rightChanged = (previous.right == WearState.IN_CASE) != (current.right == WearState.IN_CASE)
+        val caseChanged = previous.case != current.case
+        if (leftChanged || rightChanged || caseChanged) scheduleCaseBatteryRefresh(activeSocket)
+    }
+
+    private fun scheduleCaseBatteryRefresh(activeSocket: BluetoothSocket) {
+        if (!ConfigManager.showConnectionBatteryIsland()) return
+        // Let the earbuds settle before checking the complete battery state.
+        caseBatteryRefreshJob?.cancel()
+        caseBatteryRefreshJob = CoroutineScope(Dispatchers.IO).launch {
+            delay(CASE_BATTERY_REFRESH_DELAY_MS)
+            if (ConfigManager.showConnectionBatteryIsland()) {
+                sendPacketSafe(Enums.QUERY_BATTERY, expectedSocket = activeSocket)
+            }
         }
     }
 
