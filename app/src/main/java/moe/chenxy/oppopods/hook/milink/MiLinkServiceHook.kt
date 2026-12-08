@@ -65,6 +65,7 @@ object MiLinkServiceHook : HookContext() {
     private val spatialAudioState = MiLinkSpatialAudioState()
     private val spatialAudioHook = MiLinkSpatialAudioHook(this)
     private val gameModeCard = MiLinkGameModeCardHook(this)
+    private val earphoneArtworkHook = MiLinkEarphoneArtworkHook(this)
 
     override fun onHook() {
         hookContextEntry()
@@ -80,6 +81,7 @@ object MiLinkServiceHook : HookContext() {
             gameModeCard.install(it)
             hookFindRingCard()
         }
+        earphoneArtworkHook.install(detailClass)
         hookGameModeCard()
     }
 
@@ -359,6 +361,38 @@ object MiLinkServiceHook : HookContext() {
     internal fun isOppoAddress(address: String): Boolean {
         val normalized = address.uppercase()
         return normalized == currentAddress?.uppercase() || normalized in knownOppoAddresses
+    }
+
+    internal fun ensureStateLoaded(ctx: Context? = context) {
+        if (context == null && ctx != null) {
+            context = ctx.applicationContext ?: ctx
+        }
+        if (currentAddress == null || knownOppoAddresses.isEmpty()) {
+            loadState()
+        }
+    }
+
+    internal fun resolveOppoAddressByName(name: String?): String? {
+        val target = name?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        loadState()
+        val currentAddr = currentAddress
+        if (currentAddr != null && currentName?.trim().equals(target, ignoreCase = true)) {
+            return currentAddr.uppercase(Locale.ROOT)
+        }
+        val adapter = runCatching {
+            context?.getSystemService(BluetoothManager::class.java)?.adapter
+                ?: BluetoothAdapter.getDefaultAdapter()
+        }.getOrNull() ?: return null
+        val bonded = runCatching { adapter.bondedDevices }.getOrNull().orEmpty()
+        for (device in bonded) {
+            val deviceName = runCatching { device.name }.getOrNull()?.trim()
+            val deviceAlias = runCatching { device.alias }.getOrNull()?.trim()
+            if (target.equals(deviceName, ignoreCase = true) || target.equals(deviceAlias, ignoreCase = true)) {
+                val address = runCatching { device.address }.getOrNull()?.uppercase(Locale.ROOT) ?: continue
+                if (isOppoPod(device) || isOppoAddress(address)) return address
+            }
+        }
+        return null
     }
 
     private fun targetHeadsetInfoAddress(info: Any?): String? = listOf("getAddress", "component1")

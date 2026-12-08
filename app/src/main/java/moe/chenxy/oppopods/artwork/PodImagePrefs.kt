@@ -325,7 +325,10 @@ object PodImagePrefs {
         if (clearModel || gesturePreviews != null) {
             existing?.gesturePreviews?.values?.forEach { deleteArtworkFile(it, dir) }
         }
-        if (updated.boxImagePath != existing?.boxImagePath) {
+        if (updated.boxImagePath != existing?.boxImagePath ||
+            updated.leftImagePath != existing?.leftImagePath ||
+            updated.rightImagePath != existing?.rightImagePath
+        ) {
             runCatching { context.contentResolver.notifyChange(settingsDetailArtworkUri, null, 0) }
         }
         return saved
