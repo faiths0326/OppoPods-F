@@ -59,6 +59,7 @@ object ConfigManager {
     const val SPATIAL_AUDIO_HEAD_TRACKING = 2
     const val MILINK_CARD_GAME_MODE = 0
     const val MILINK_CARD_SPATIAL_AUDIO = 1
+    const val MILINK_CARD_FIND_EARBUDS = 2
     val DEFAULT_MILINK_CARD_FEATURES = setOf(MILINK_CARD_GAME_MODE, MILINK_CARD_SPATIAL_AUDIO)
 
     private val json = Json {
@@ -287,8 +288,12 @@ object ConfigManager {
 
     private fun String.normalizedFakeDeviceId(): String = trim().takeIf { it.isNotEmpty() } ?: DEFAULT_FAKE_DEVICE_ID
 
-    private fun Set<Int>.normalizedMilinkCardFeatures(): Set<Int> = filterTo(mutableSetOf()) {
-        it == MILINK_CARD_GAME_MODE || it == MILINK_CARD_SPATIAL_AUDIO
+    private fun Set<Int>.normalizedMilinkCardFeatures(): Set<Int> = buildSet {
+        if (MILINK_CARD_SPATIAL_AUDIO in this@normalizedMilinkCardFeatures) add(MILINK_CARD_SPATIAL_AUDIO)
+        when {
+            MILINK_CARD_FIND_EARBUDS in this@normalizedMilinkCardFeatures -> add(MILINK_CARD_FIND_EARBUDS)
+            MILINK_CARD_GAME_MODE in this@normalizedMilinkCardFeatures -> add(MILINK_CARD_GAME_MODE)
+        }
     }
 
     private fun logConfigChange(source: String, oldConfig: AppConfig, newConfig: AppConfig) {

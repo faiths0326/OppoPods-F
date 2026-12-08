@@ -1,6 +1,7 @@
 package moe.chenxy.oppopods.hook.milink
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
@@ -9,6 +10,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.drawable.Drawable
+import android.os.Bundle
+import android.os.Parcel
+import android.os.ResultReceiver
 import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
@@ -16,6 +20,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import moe.chenxy.oppopods.R
 import moe.chenxy.oppopods.BuildConfig
+import moe.chenxy.oppopods.bluetooth.EarphoneAddresses
 import moe.chenxy.oppopods.config.ConfigManager
 import moe.chenxy.oppopods.hook.HookContext
 import moe.chenxy.oppopods.hook.Log
@@ -23,10 +28,13 @@ import moe.chenxy.oppopods.hook.callMethod
 import moe.chenxy.oppopods.hook.getObjectField
 import moe.chenxy.oppopods.hook.setObjectField
 import moe.chenxy.oppopods.pods.DeviceModelRegistry
+import moe.chenxy.oppopods.pods.FindEarbudsState
 import moe.chenxy.oppopods.pods.detectDeviceCapabilities
 import moe.chenxy.oppopods.utils.miuiStrongToast.data.BatteryParams
 import moe.chenxy.oppopods.utils.miuiStrongToast.data.OppoPodsAction
 import moe.chenxy.oppopods.utils.miuiStrongToast.data.PodParams
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 @SuppressLint("MissingPermission")
 object MiLinkServiceHook : HookContext() {
@@ -35,6 +43,10 @@ object MiLinkServiceHook : HookContext() {
     private const val FIND_RING_FAILURE = 201
     private const val FIND_RING_ACTIVE = 103
     private const val PREFS_NAME = "oppopods_milink_state"
+    private const val FIND_RING_IDLE = 0
+    private const val FIND_RING_START = 1
+    private const val FIND_RING_CONFIRMED_START = 11
+    private const val FIND_RING_CONFIRMATION_REQUIRED = 231
     private val knownOppoAddresses = linkedSetOf<String>()
     internal var context: Context? = null
     private var currentProductId: String? = null
@@ -45,6 +57,8 @@ object MiLinkServiceHook : HookContext() {
     private var currentBattery: BatteryParams = BatteryParams()
     private var currentAnc = 1
     private val gameModeByAddress = ConcurrentHashMap<String, Boolean>()
+    @Volatile private var earphoneAddresses = EarphoneAddresses()
+    @Volatile private var ringingEarbudsAddress: String? = null
     internal var lastAncBatteryController: Any? = null
     internal var lastProfileContext: Any? = null
     private var gameModeIcon: Drawable? = null
@@ -56,8 +70,16 @@ object MiLinkServiceHook : HookContext() {
         hookContextEntry()
         hookMxBluetoothRuntime()
         hookHeadsetRuntimeDisplay()
-        spatialAudioHook.hookCardVisibility()
-        gameModeCard.install()
+        val detailClass = listOf(
+            "com.miui.circulateplus.world.headset.HeadSetsDetail",
+            "com.miui.circulate.world.headset.HeadSetsDetail",
+            "com.miui.circulate.world.detail.HeadSetsDetail",
+        ).firstNotNullOfOrNull { runCatching { findClass(it) }.getOrNull() }
+        detailClass?.let {
+            spatialAudioHook.hookCardVisibility(it)
+            gameModeCard.install(it)
+            hookFindRingCard()
+        }
         hookGameModeCard()
     }
 
@@ -112,7 +134,7 @@ object MiLinkServiceHook : HookContext() {
                     if (!isOppoPod(device)) return@hookAfter
                     cacheRuntimeOwner(owner, instance)
                     captureRuntimeContext(instance)
-                    result = miLinkGameModeState(device)
+                    result = miLinkFindRingState(device.address)
                 }
             }.onFailure { Log.d(TAG, "MiLink $owner game-mode state getter unavailable", it) }
         }
@@ -124,15 +146,8 @@ object MiLinkServiceHook : HookContext() {
         hookHeadsetInfoNoArg("component4") { miLinkBatteryLevels() }
         hookHeadsetInfoNoArg("getMode") { miLinkAncState() }
         hookHeadsetInfoNoArg("component5") { miLinkAncState() }
-        for (method in listOf("getFindRingState", "component11")) {
-            runCatching {
-                hookAfter(findMethodByParamCount("com.miui.headset.api.HeadsetInfo", method, 0)) {
-                    val address = targetHeadsetInfoAddress(instance) ?: return@hookAfter
-                    val device = bluetoothDevice(address) ?: return@hookAfter
-                    result = miLinkGameModeState(device)
-                }
-            }.onFailure { Log.d(TAG, "MiLink HeadsetInfo.$method game-mode state getter unavailable", it) }
-        }
+        hookHeadsetInfoNoArg("getFindRingState", ::miLinkFindRingState)
+        hookHeadsetInfoNoArg("component11", ::miLinkFindRingState)
     }
 
     internal fun hookBluetoothDeviceResult(className: String, methodName: String, result: (BluetoothDevice) -> Any) {
@@ -217,6 +232,8 @@ object MiLinkServiceHook : HookContext() {
             addAction(OppoPodsAction.ACTION_PODS_BATTERY_CHANGED)
             addAction(OppoPodsAction.ACTION_PODS_ANC_CHANGED)
             addAction(OppoPodsAction.ACTION_PODS_GAME_MODE_CHANGED)
+            addAction(OppoPodsAction.ACTION_PODS_FIND_EARBUDS_STATE)
+            addAction(OppoPodsAction.ACTION_MODULE_BLUETOOTH_SERVICE_ALIVE)
             addAction(OppoPodsAction.ACTION_PODS_SPATIAL_AUDIO_CHANGED)
             addAction(OppoPodsAction.ACTION_PODS_SPATIAL_AUDIO_CAPABILITY_CHANGED)
             addAction(OppoPodsAction.ACTION_CONFIG_CHANGED)
@@ -228,7 +245,7 @@ object MiLinkServiceHook : HookContext() {
                         refreshConfig()
                         notifyHeadsetPropertyChanged(lastAncBatteryController, currentBluetoothDevice(), 10)
                         currentBluetoothDevice()?.let { notifySpatialUiChanged(lastAncBatteryController, it) }
-                        spatialAudioHook.refreshCardVisibility()
+                        spatialAudioHook.refreshOpenDetail()
                     }
                     OppoPodsAction.ACTION_PODS_CONNECTED -> {
                         val address = intent.getStringExtra("address") ?: return
@@ -236,13 +253,14 @@ object MiLinkServiceHook : HookContext() {
                     }
                     OppoPodsAction.ACTION_PODS_DISCONNECTED -> {
                         val address = intent.getStringExtra("address") ?: return
-                        gameModeByAddress.remove(address.uppercase(Locale.ROOT))
+                        gameModeByAddress.remove(earphoneAddresses.canonical(address))
+                        if (earphoneAddresses.same(address, ringingEarbudsAddress)) ringingEarbudsAddress = null
                         spatialAudioState.remove(address)
                         if (address.equals(currentProductAddress, ignoreCase = true)) {
                             currentProductId = null
                             currentProductAddress = null
                         }
-                        spatialAudioHook.refreshCardVisibility(address)
+                        spatialAudioHook.refreshOpenDetail(address)
                     }
                     OppoPodsAction.ACTION_PODS_BATTERY_CHANGED -> {
                         currentAddress = intent.getStringExtra("address") ?: currentAddress
@@ -261,9 +279,34 @@ object MiLinkServiceHook : HookContext() {
                         if (!BluetoothAdapter.checkBluetoothAddress(address) || !intent.hasExtra("enabled")) return
                         val enabled = intent.getBooleanExtra("enabled", false)
                         knownOppoAddresses.add(address)
-                        gameModeByAddress[address] = enabled
+                        gameModeByAddress[earphoneAddresses.canonical(address)] = enabled
                         notifyHeadsetPropertyChanged(lastAncBatteryController, bluetoothDevice(address), 10)
                         gameModeCard.refresh(address, enabled)
+                    }
+                    OppoPodsAction.ACTION_PODS_FIND_EARBUDS_STATE -> {
+                        val address = intent.getStringExtra("address") ?: return
+                        val wasRinging = ringingEarbudsAddress
+                        when (intent.getStringExtra("state")) {
+                            FindEarbudsState.RINGING.name, FindEarbudsState.STOPPING.name -> ringingEarbudsAddress = address
+                            FindEarbudsState.IDLE.name -> {
+                                if (earphoneAddresses.same(address, ringingEarbudsAddress)) ringingEarbudsAddress = null
+                            }
+                            else -> return
+                        }
+                        if (findRingCardFeature(address) == ConfigManager.MILINK_CARD_FIND_EARBUDS) {
+                            notifyHeadsetPropertyChanged(lastAncBatteryController, bluetoothDevice(address), 10)
+                            if (wasRinging != ringingEarbudsAddress) spatialAudioHook.refreshOpenDetail()
+                        }
+                    }
+                    OppoPodsAction.ACTION_MODULE_BLUETOOTH_SERVICE_ALIVE -> {
+                        if (sentFromPackage != "com.android.bluetooth") return
+                        val entries = intent.getStringArrayListExtra(OppoPodsAction.EXTRA_LE_AUDIO_ADDRESSES) ?: return
+                        val updated = earphoneAddresses.update(EarphoneAddresses.decode(entries))
+                        if (earphoneAddresses == updated) return
+                        earphoneAddresses = updated
+                        if (ConfigManager.MILINK_CARD_FIND_EARBUDS in ConfigManager.milinkCardFeatures()) {
+                            spatialAudioHook.refreshOpenDetail()
+                        }
                     }
                     OppoPodsAction.ACTION_PODS_SPATIAL_AUDIO_CHANGED -> {
                         val address = intent.getStringExtra("address") ?: return
@@ -277,7 +320,7 @@ object MiLinkServiceHook : HookContext() {
                         val supported = intent.getBooleanExtra(OppoPodsAction.EXTRA_SUPPORTS_SPATIAL_AUDIO, false)
                         spatialAudioState.updateCapability(address, supported)
                         bluetoothDevice(address)?.let { notifySpatialUiChanged(lastAncBatteryController, it) }
-                        spatialAudioHook.refreshCardVisibility(address)
+                        spatialAudioHook.refreshOpenDetail(address)
                     }
                 }
             }
@@ -468,24 +511,59 @@ object MiLinkServiceHook : HookContext() {
 
     internal fun isGameModeDevice(device: BluetoothDevice): Boolean {
         runCatching { refreshConfig() }
+        if (findRingCardFeature(device.address) == ConfigManager.MILINK_CARD_FIND_EARBUDS) return false
         if (!isOppoPod(device) || ConfigManager.MILINK_CARD_GAME_MODE !in ConfigManager.milinkCardFeatures()) return false
         val name = runCatching { device.name ?: device.alias }.getOrNull().orEmpty()
         val productId = currentProductId.takeIf { device.address.equals(currentProductAddress, ignoreCase = true) }
         return detectDeviceCapabilities(context, name, productId).gameModeSupported
     }
 
-    internal fun knownGameModeEnabled(address: String): Boolean? = gameModeByAddress[address.uppercase(Locale.ROOT)]
+    internal fun knownGameModeEnabled(address: String): Boolean? = gameModeByAddress[earphoneAddresses.canonical(address)]
 
-    private fun miLinkGameModeState(device: BluetoothDevice): Int = when {
-        !isGameModeDevice(device) -> -1
-        knownGameModeEnabled(device.address) == true -> FIND_RING_ACTIVE
-        else -> 0
+    private fun findRingCardFeature(address: String): Int? {
+        runCatching { refreshConfig() }
+        return ConfigManager.MILINK_CARD_FIND_EARBUDS.takeIf {
+            it in ConfigManager.milinkCardFeatures() && findEarbudsSupported(address)
+        }
+    }
+
+    private fun findEarbudsSupported(address: String): Boolean {
+        val ctx = context ?: return false
+        val controlAddress = earphoneAddresses.canonical(address)
+        val isCurrent = earphoneAddresses.same(controlAddress, currentAddress)
+        val device = bluetoothDevice(controlAddress)
+        val model = DeviceModelRegistry.byProductId(ctx, currentProductId.takeIf { earphoneAddresses.same(controlAddress, currentProductAddress) })
+            ?: DeviceModelRegistry.byDeviceName(ctx, runCatching { device?.name }.getOrNull())
+            ?: DeviceModelRegistry.byDeviceName(ctx, runCatching { device?.alias }.getOrNull())
+            ?: DeviceModelRegistry.byDeviceName(ctx, currentName.takeIf { isCurrent })
+        return model?.findEarbudsSupported == true
+    }
+
+    private fun isFindEarbudsRinging(address: String): Boolean =
+        earphoneAddresses.same(address, ringingEarbudsAddress)
+
+    private fun miLinkFindRingState(address: String): Int {
+        val active = when (findRingCardFeature(address)) {
+            ConfigManager.MILINK_CARD_FIND_EARBUDS -> isFindEarbudsRinging(address)
+            else -> {
+                val device = bluetoothDevice(address) ?: return -1
+                if (!isGameModeDevice(device)) return -1
+                knownGameModeEnabled(address) == true
+            }
+        }
+        return if (active) FIND_RING_ACTIVE else FIND_RING_IDLE
     }
 
     private fun hookGameModeCard() {
         runCatching {
             hookBefore(findMethod("com.miui.headset.runtime.AncBatteryController", "setFindRing", BluetoothDevice::class.java, Int::class.javaPrimitiveType!!)) {
                 val device = args[0] as? BluetoothDevice ?: return@hookBefore
+                val feature = findRingCardFeature(device.address)
+                if (feature == ConfigManager.MILINK_CARD_FIND_EARBUDS) {
+                    // Find earbuds is handled by the card controller, before the native Bluetooth request.
+                    this.result = FIND_RING_FAILURE
+                    return@hookBefore
+                }
                 if (!isGameModeDevice(device)) return@hookBefore
                 val request = args.getOrNull(1) as? Int ?: return@hookBefore
                 if (request == 0 && gameModeCard.isDetaching(device)) {
@@ -517,6 +595,10 @@ object MiLinkServiceHook : HookContext() {
                 val resId = args[0] as? Int ?: return@hookBefore
                 if (viewResourceName(view, view.id) != "mi_audio_ringing_view") return@hookBefore
                 val device = gameModeCard.deviceForCard(view) ?: currentBluetoothDevice() ?: return@hookBefore
+                if (findRingCardFeature(device.address) == ConfigManager.MILINK_CARD_FIND_EARBUDS) {
+                    setSynergySubtitle(view, null)
+                    return@hookBefore
+                }
                 if (!isGameModeDevice(device)) return@hookBefore
                 val sourceName = viewResourceName(view, resId)
                 val displayedActive = when (sourceName) {
@@ -532,7 +614,77 @@ object MiLinkServiceHook : HookContext() {
         }.onFailure { Log.w(TAG, "hook SynergyView.setTitle game mode skipped", it) }
     }
 
-    private fun currentBluetoothDevice(): BluetoothDevice? = currentAddress?.let(::bluetoothDevice)
+    private fun hookFindRingCard() {
+        val controllerClass = "com.miui.circulate.api.protocol.headset.HeadsetServiceController"
+        val infoClass = runCatching { findClass("com.miui.circulate.api.service.CirculateServiceInfo") }
+            .onFailure { Log.w(TAG, "hook MiLink find ring skipped", it) }.getOrNull() ?: return
+        runCatching {
+            hookBefore(findMethod(controllerClass, "getBluetoothDeviceFindRing", infoClass)) {
+                val address = findRingServiceAddress(args[0]) ?: return@hookBefore
+                if (context == null) {
+                    registerStatusReceiver(runCatching { getObjectField(instance, "mContext") as? Context }.getOrNull())
+                }
+                if (findRingCardFeature(address) != ConfigManager.MILINK_CARD_FIND_EARBUDS) return@hookBefore
+                // This getter feeds the card renderer directly, which uses 0/1 and treats -1 as hidden.
+                this.result = if (isFindEarbudsRinging(address)) FIND_RING_START else FIND_RING_IDLE
+            }
+        }.onFailure { Log.w(TAG, "hook HeadsetServiceController.getBluetoothDeviceFindRing skipped", it) }
+
+        runCatching {
+            val setFindRing = findMethod(controllerClass, "setFindRing", infoClass, Int::class.javaPrimitiveType!!)
+            check(setFindRing.returnType == CompletableFuture::class.java)
+            hookBefore(setFindRing) {
+                val state = args[1] as? Int ?: return@hookBefore
+                val address = findRingServiceAddress(args[0]) ?: return@hookBefore
+                val feature = findRingCardFeature(address)
+                if (feature == ConfigManager.MILINK_CARD_FIND_EARBUDS) {
+                    this.result = when (state) {
+                        // MiRing shows its warning for this result, then resubmits command 11 on confirmation.
+                        FIND_RING_START -> CompletableFuture.completedFuture(FIND_RING_CONFIRMATION_REQUIRED)
+                        FIND_RING_CONFIRMED_START -> sendFindEarbuds(address, ring = true)
+                        FIND_RING_IDLE -> sendFindEarbuds(address, ring = false)
+                        else -> CompletableFuture.completedFuture(FIND_RING_FAILURE)
+                    }
+                }
+            }
+        }.onFailure { Log.w(TAG, "hook HeadsetServiceController.setFindRing skipped", it) }
+    }
+
+    private fun findRingServiceAddress(info: Any?): String? =
+        runCatching { getObjectField(info, "deviceId") as? String }.getOrNull()
+
+    private fun sendFindEarbuds(address: String, ring: Boolean): CompletableFuture<Int> {
+        val ctx = context ?: return CompletableFuture.completedFuture(FIND_RING_FAILURE)
+        val controlAddress = earphoneAddresses.controlAddress(address)
+            ?: return CompletableFuture.completedFuture(FIND_RING_FAILURE)
+        val result = CompletableFuture<Int>()
+        val reply = object : ResultReceiver(null) {
+            override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
+                result.complete(if (resultCode == Activity.RESULT_OK) FIND_RING_SUCCESS else FIND_RING_FAILURE)
+            }
+        }
+        // The Bluetooth process needs a platform ResultReceiver it can unmarshal without the hook's class loader.
+        val parcel = Parcel.obtain()
+        val remoteReply = try {
+            reply.writeToParcel(parcel, 0)
+            parcel.setDataPosition(0)
+            ResultReceiver.CREATOR.createFromParcel(parcel)
+        } finally {
+            parcel.recycle()
+        }
+        ctx.sendBroadcast(Intent(OppoPodsAction.ACTION_FIND_EARBUDS_SET).apply {
+            putExtra("address", controlAddress)
+            putExtra("ring", ring)
+            putExtra(OppoPodsAction.EXTRA_FIND_EARBUDS_RESULT_RECEIVER, remoteReply)
+            setPackage("com.android.bluetooth")
+            addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+        })
+        return result.completeOnTimeout(FIND_RING_FAILURE, 10, TimeUnit.SECONDS)
+    }
+
+    private fun currentBluetoothDevice(): BluetoothDevice? {
+        return currentAddress?.let(::bluetoothDevice)
+    }
 
     internal fun bluetoothDevice(address: String): BluetoothDevice? = runCatching {
         val adapter = context?.getSystemService(BluetoothManager::class.java)?.adapter
@@ -556,10 +708,10 @@ object MiLinkServiceHook : HookContext() {
         findChildByName(view, "item_title")?.let { (it as? TextView)?.text = title }
     }
 
-    private fun setSynergySubtitle(view: View, text: CharSequence) {
+    private fun setSynergySubtitle(view: View, text: CharSequence?) {
         (findChildByName(view, "item_subtitle") as? TextView)?.apply {
             this.text = text
-            visibility = View.VISIBLE
+            visibility = if (text == null) View.GONE else View.VISIBLE
         }
     }
 

@@ -19,13 +19,7 @@ internal class MiLinkGameModeCardHook(private val hook: MiLinkServiceHook) {
     private var cardOwnerField: java.lang.reflect.Field? = null
     private var renderState: java.lang.reflect.Method? = null
 
-    fun install() {
-        val detail = sequenceOf(
-            "com.miui.circulateplus.world.headset.HeadSetsDetail",
-            "com.miui.circulate.world.headset.HeadSetsDetail",
-            "com.miui.circulate.world.detail.HeadSetsDetail",
-        ).mapNotNull { runCatching { hook.findClass(it) }.getOrNull() }.firstOrNull() ?: return
-
+    fun install(detail: Class<*>) {
         runCatching {
             val onDetach = detail.getDeclaredMethod("onDetachedFromWindow").apply { isAccessible = true }
             hook.module.hook(onDetach).intercept { chain ->
