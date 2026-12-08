@@ -10,6 +10,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Icon
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import com.xzakota.hyper.notification.focus.FocusNotification
 import moe.chenxy.oppopods.BuildConfig
@@ -26,9 +28,14 @@ internal object ConnectionBatteryIsland {
     private const val CHANNEL_ID = "oppopods_connection_battery"
     private const val CHANNEL_NAME = "OppoPods Battery"
     private const val NOTIFICATION_ID = 10086
+    private const val FOCUS_PARAMS_KEY = "miui.focus.param"
+    private const val DISMISS_CLEANUP_DELAY_MS = 500L
     private const val PROGRESS_COLOR = "#34C759"
     private const val ACTION_BITMAP_SIZE = 96
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private var updateSequence = 0L
+    private var lastPostedIsland: Notification? = null
+    private var pendingDismissCleanup: Runnable? = null
 
     private enum class BatteryPart(val key: String, val lightIcon: Int, val darkIcon: Int) {
         CASE("case", R.drawable.ic_island_battery_case_light, R.drawable.ic_island_battery_case_dark),
@@ -189,6 +196,9 @@ internal object ConnectionBatteryIsland {
                 .build()
 
             nm.notify(NOTIFICATION_ID, notification)
+            pendingDismissCleanup?.let(mainHandler::removeCallbacks)
+            pendingDismissCleanup = null
+            lastPostedIsland = notification
 
             Log.d(TAG, "Battery island updated: left=${battery.left} right=${battery.right} case=$caseLevel")
             return true
@@ -199,7 +209,45 @@ internal object ConnectionBatteryIsland {
     }
 
     fun cancel(context: Context) {
+        if (pendingDismissCleanup != null) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val previous = lastPostedIsland
+        lastPostedIsland = null
+
+        if (previous != null) {
+            val dismissal = runCatching {
+                // Send HyperOS a removal update for the same card, including its expanded view.
+                val notification = Notification.Builder.recoverBuilder(context, previous.clone())
+                    .setTimeoutAfter(DISMISS_CLEANUP_DELAY_MS)
+                    .build()
+                val payload = requireNotNull(notification.extras.getString(FOCUS_PARAMS_KEY))
+                notification.extras.putString(FOCUS_PARAMS_KEY, dismissalFocusParams(payload, ++updateSequence))
+                manager.notify(NOTIFICATION_ID, notification)
+            }.onFailure { Log.w(TAG, "Unable to dismiss the expanded battery island", it) }
+            if (dismissal.isSuccess) {
+                // Let SystemUI receive the removal update before the backing notification is canceled.
+                val cleanup = Runnable {
+                    pendingDismissCleanup = null
+                    cancelNotification(manager)
+                }
+                pendingDismissCleanup = cleanup
+                mainHandler.postDelayed(cleanup, DISMISS_CLEANUP_DELAY_MS)
+                return
+            }
+        }
+        cancelNotification(manager)
+    }
+
+    internal fun dismissalFocusParams(payload: String, sequence: Long): String {
+        val focus = JSONObject(payload)
+        val params = focus.getJSONObject("param_v2")
+        params.put("reopen", "close")
+        params.put("sequence", sequence)
+        params.getJSONObject("param_island").put("dismissIsland", true)
+        return focus.toString()
+    }
+
+    private fun cancelNotification(manager: NotificationManager) {
         runCatching { manager.cancel(NOTIFICATION_ID) }
             .onFailure { Log.w(TAG, "Unable to cancel the connection battery island", it) }
     }
@@ -239,11 +287,10 @@ internal object ConnectionBatteryIsland {
                 return@runCatching
             }
 
-            val paramsKey = "miui.focus.param"
-            val params = JSONObject(extras.getString(paramsKey) ?: return@runCatching)
+            val params = JSONObject(extras.getString(FOCUS_PARAMS_KEY) ?: return@runCatching)
             val actions = params.optJSONObject("param_v2")?.optJSONArray("actions") ?: return@runCatching
             updateProgressOptions(actions)
-            extras.putString(paramsKey, params.toString())
+            extras.putString(FOCUS_PARAMS_KEY, params.toString())
         }.onFailure { Log.w(TAG, "Failed to configure progress button JSON", it) }
     }
 

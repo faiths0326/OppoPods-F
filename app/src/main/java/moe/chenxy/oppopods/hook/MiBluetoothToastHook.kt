@@ -243,6 +243,12 @@ object MiBluetoothToastHook : HookContext() {
                 }
             }
 
+            fun cancelBatteryIslandOnDisconnect(address: String) {
+                if (batteryIsland.shouldCancelOnDisconnect(address)) {
+                    ConnectionBatteryIsland.cancel(context)
+                }
+            }
+
             val broadcastReceiver = object : BroadcastReceiver() {
                         override fun onReceive(p0: Context?, p1: Intent?) {
                             if (p1?.action == "chen.action.oppopods.updatepodsnotification") {
@@ -293,11 +299,18 @@ object MiBluetoothToastHook : HookContext() {
                                 }
                             } else if (p1?.action == "chen.action.oppopods.cancelpodsnotification") {
                                 val device = p1.getParcelableExtra("device", BluetoothDevice::class.java) ?: return
+                                cancelBatteryIslandOnDisconnect(device.address)
                                 cancelNotification(device, context)
                                 if (lastNotification?.first == device) lastNotification = null
-                                if (batteryIsland.shouldCancelOnDisconnect(device.address)) {
-                                    ConnectionBatteryIsland.cancel(context)
-                                }
+                            } else if (p1?.action == OppoPodsAction.ACTION_PODS_DISCONNECTED) {
+                                val address = p1.getStringExtra("address") ?: return
+                                cancelBatteryIslandOnDisconnect(address)
+                            } else if (p1?.action == BluetoothDevice.ACTION_ACL_DISCONNECTED) {
+                                val transport = p1.getIntExtra(BluetoothDevice.EXTRA_TRANSPORT, BluetoothDevice.TRANSPORT_AUTO)
+                                // RFCOMM uses BR/EDR. LE Audio members can disconnect independently.
+                                if (transport == BluetoothDevice.TRANSPORT_LE) return
+                                val device = p1.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java) ?: return
+                                cancelBatteryIslandOnDisconnect(device.address)
                             } else if (p1?.action == OppoPodsAction.ACTION_PODS_ANC_CHANGED) {
                                 // 同步耳机实际 ANC 状态到本地缓存，确保下次循环切换时状态准确
                                 localAncMode = p1.getIntExtra("status", 1)
@@ -331,6 +344,7 @@ object MiBluetoothToastHook : HookContext() {
             intentFilter.addAction(OppoPodsAction.ACTION_CYCLE_ANC)
             intentFilter.addAction(OppoPodsAction.ACTION_PODS_CONNECTED)
             intentFilter.addAction(OppoPodsAction.ACTION_PODS_DISCONNECTED)
+            intentFilter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
             intentFilter.addAction(OppoPodsAction.ACTION_PODS_WEAR_STATUS_CHANGED)
             intentFilter.addAction(OppoPodsAction.ACTION_PODS_ANC_CHANGED)
             context.registerReceiver(broadcastReceiver, intentFilter, Context.RECEIVER_EXPORTED)
