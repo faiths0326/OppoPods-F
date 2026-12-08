@@ -3,7 +3,7 @@
 
 <img src="https://github.com/user-attachments/assets/e8a3df6b-6e67-485a-ae1c-018ac24e87d4" width="120" height="120" style="border-radius: 24px;" alt="HyperIsland Icon"/>
 
-# OPPOPods
+# OPPOPods-Fork
 
 **为 HyperOS 设备提供系统级 OPPO 耳机控制**
 

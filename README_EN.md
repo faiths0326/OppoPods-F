@@ -2,7 +2,7 @@
 
 <img src="https://github.com/user-attachments/assets/e8a3df6b-6e67-485a-ae1c-018ac24e87d4" width="120" height="120" style="border-radius: 24px;" alt="HyperIsland Icon"/>
 
-# OPPOPods
+# OPPOPods-Fork
 
 **System-level OPPO earphone control for HyperOS devices**
 
@@ -74,6 +74,7 @@ This port restores the connection/stability path, but does not yet include the r
 - [HyperPods](https://github.com/Art-Chen/HyperPods) by Art_Chen — original project
 - [Miuix](https://github.com/YuKongA/miuix) — HyperOS-style Compose UI components
 - [OPPOPods](https://github.com/Leaf-lsgtky/OppoPods) - by Leaf-lsgtky
+- [OPPOPods-Enhanced](https://github.com/1812z/OppoPods) - by 1812z
 - [OPPOLeaConnect](https://github.com/Leaf-lsgtky/OPPOLeaConnect) — reference for LE Audio connection, policy repair and earbud stability (GPL-3.0)
 - [EncoDeck](https://github.com/TIANLI0/EncoDeck) — [Protocol reference](https://github.com/TIANLI0/EncoDeck/blob/57495136ce77ccd6051e978f8c85c14850dccd43/docs/PROTOCOL_FINDINGS.md#L177) for OPPO Find Earbuds (GPL-3.0-only)
 
