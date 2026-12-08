@@ -93,17 +93,12 @@ internal class ConnectionBatteryIslandState {
         visibleUntilMs = 0L
     }
 
-    fun shouldCancelOnDisconnect(deviceAddress: String, nowMs: Long): Boolean {
+    fun shouldCancelOnDisconnect(deviceAddress: String): Boolean {
         if (!deviceAddress.equals(address, ignoreCase = true) || disconnected) return false
-        val keepUntilTimeout = displayed?.let { battery ->
-            nowMs < visibleUntilMs && battery.case == null &&
-                (battery.left?.isCharging == true || battery.right?.isCharging == true)
-        } == true
         disconnected = true
         lastReport = null
         hide()
-        // Let an already visible earbud-only card expire without reposting it.
-        return !keepUntilTimeout
+        return true
     }
 
     private fun reading(params: PodParams?, previous: Reading?): Reading? {

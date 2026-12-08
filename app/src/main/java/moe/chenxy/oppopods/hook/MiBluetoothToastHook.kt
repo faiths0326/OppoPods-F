@@ -295,7 +295,7 @@ object MiBluetoothToastHook : HookContext() {
                                 val device = p1.getParcelableExtra("device", BluetoothDevice::class.java) ?: return
                                 cancelNotification(device, context)
                                 if (lastNotification?.first == device) lastNotification = null
-                                if (batteryIsland.shouldCancelOnDisconnect(device.address, SystemClock.elapsedRealtime())) {
+                                if (batteryIsland.shouldCancelOnDisconnect(device.address)) {
                                     ConnectionBatteryIsland.cancel(context)
                                 }
                             } else if (p1?.action == OppoPodsAction.ACTION_PODS_ANC_CHANGED) {
