@@ -74,9 +74,9 @@ class ConnectionBatteryIslandStateTest {
         assertNull(report(100, idle.copy(right = ear(81)), enabled = false))
         state.hide()
         assertNull(report(200, idle.copy(right = ear(82))))
-        assertFalse(state.shouldCancelOnDisconnect(otherAddress, 200))
-        assertTrue(state.shouldCancelOnDisconnect(address.lowercase(), 200))
-        assertFalse(state.shouldCancelOnDisconnect(address, 210))
+        assertFalse(state.shouldCancelOnDisconnect(otherAddress))
+        assertTrue(state.shouldCancelOnDisconnect(address.lowercase()))
+        assertFalse(state.shouldCancelOnDisconnect(address))
 
         val newDevice = report(300, BatteryParams(right = ear(60)), onConnection = true, device = otherAddress)
         assertNull(newDevice?.battery?.left)
@@ -87,7 +87,7 @@ class ConnectionBatteryIslandStateTest {
     fun `disconnect clears charging readings and late packets cannot reopen the island`() {
         report(0, idle, onConnection = true)
         report(1_000, BatteryParams(left = ear(75, charging = true)), partial = true)
-        assertTrue(state.shouldCancelOnDisconnect(address, 1_050))
+        assertTrue(state.shouldCancelOnDisconnect(address))
         assertNull(report(1_100, BatteryParams(right = ear(80, charging = true)), partial = true))
 
         val nextConnection = requireNotNull(report(8_000, BatteryParams(right = ear(80)), onConnection = true, partial = true))
@@ -131,12 +131,12 @@ class ConnectionBatteryIslandStateTest {
     }
 
     @Test
-    fun `already visible earbud readings use the existing deadline after disconnect`() {
-        report(0, idle.copy(left = ear(75, charging = true)), onConnection = true)
+    fun `disconnect immediately cancels the island even when both earbuds are charging`() {
+        report(0, idle.copy(left = ear(75, charging = true), right = ear(80, charging = true)), onConnection = true)
         val closed = requireNotNull(state.onCaseUnavailable(address, enabled = true, nowMs = 1_000))
         state.onShown(closed)
         assertEquals(5_000L, closed.expiresAtMs)
-        assertFalse(state.shouldCancelOnDisconnect(address, 1_050))
+        assertTrue(state.shouldCancelOnDisconnect(address))
         assertNull(report(1_100, idle, partial = true))
     }
 
@@ -146,7 +146,7 @@ class ConnectionBatteryIslandStateTest {
         assertNull(report(5_100, BatteryParams(ear(75, charging = true), ear(80))))
         assertNull(report(5_200, BatteryParams(right = ear(80, charging = true)), partial = true))
         assertNull(report(5_300, BatteryParams(case = ear(45, charging = true)), partial = true))
-        assertTrue(state.shouldCancelOnDisconnect(address, 5_400))
+        assertTrue(state.shouldCancelOnDisconnect(address))
     }
 
     @Test
