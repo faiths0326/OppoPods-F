@@ -19,6 +19,7 @@ import android.os.SystemClock
 import moe.chenxy.oppopods.hook.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -697,8 +698,35 @@ object RfcommController {
         return headsetRoutes.singleOrNull { it.name.toString() in names }
     }
 
-    private fun createRfcommSocket(device: BluetoothDevice): BluetoothSocket {
-        return device.createRfcommSocketToServiceRecord(OPPO_RFCOMM_UUID)
+    private suspend fun connectRfcommSocket(
+        device: BluetoothDevice,
+        preferredUuid: UUID?,
+    ): Pair<BluetoothSocket, UUID> {
+        val connectionContext = currentCoroutineContext()
+        val candidates = listOfNotNull(preferredUuid, OPPO_RFCOMM_UUID).distinct()
+        var previousFailure: IOException? = null
+        for (uuid in candidates) {
+            connectionContext.ensureActive()
+            try {
+                Log.d(TAG, "RFCOMM connecting via UUID $uuid")
+                val candidate = device.createRfcommSocketToServiceRecord(uuid)
+                try {
+                    candidate.connect()
+                    connectionContext.ensureActive()
+                    return candidate to uuid
+                } catch (failure: Exception) {
+                    runCatching { candidate.close() }
+                        .onFailure { closeFailure -> failure.addSuppressed(closeFailure) }
+                    throw failure
+                }
+            } catch (failure: IOException) {
+                connectionContext.ensureActive()
+                Log.d(TAG, "RFCOMM failed via UUID $uuid: ${failure.message}")
+                previousFailure?.let(failure::addSuppressed)
+                previousFailure = failure
+            }
+        }
+        throw checkNotNull(previousFailure)
     }
 
     fun isTrackingPod(device: BluetoothDevice? = null): Boolean =
@@ -717,7 +745,7 @@ object RfcommController {
         mPrefs = prefs
         wearAudioRestoreRoute = null
         currentWearStatus = WearStatus()
-        cachedDeviceName = device.name ?: ""
+        cachedDeviceName = device.name ?: device.alias.orEmpty()
         mShowedConnectedToast = false
         currentBatteryParams = BatteryParams()
         lastKnownCaseBattery = 0
@@ -734,7 +762,6 @@ object RfcommController {
         autoGameModeEnabled = ConfigManager.autoGameMode()
         Log.d(TAG, "Adaptive support initial: ${currentCapabilities().adaptiveSupported}")
         Log.d(TAG, "Auto game mode initial: $autoGameModeEnabled")
-        Log.d(TAG, "RFCOMM UUID initial: $OPPO_RFCOMM_UUID")
 
         if (!receiverRegistered) {
             context.registerReceiver(broadcastReceiver, IntentFilter().apply {
@@ -858,14 +885,7 @@ object RfcommController {
             closeSocketOnly()
             try {
                 val device = mDevice
-                val newSocket = createRfcommSocket(device)
-                try {
-                    newSocket.connect()
-                    ensureActive()
-                } catch (failure: Exception) {
-                    runCatching { newSocket.close() }
-                    throw failure
-                }
+                val (newSocket, connectedUuid) = connectRfcommSocket(device, currentCapabilities().preferredRfcommUuid)
                 val session = SpatialAudioSession(newSocket)
                 spatialAudioSession = session
                 socket = newSocket
@@ -889,8 +909,8 @@ object RfcommController {
                 broadcastCalibrationState(engine.state.value, address)
                 reconnectAttempts.set(0)
                 reconnectPending = false
-                Log.d(TAG, "RFCOMM connected! uuid=$OPPO_RFCOMM_UUID")
-                RfcommLog.i(mContext, TAG, "connected uuid=$OPPO_RFCOMM_UUID")
+                Log.d(TAG, "RFCOMM connected! uuid=$connectedUuid")
+                RfcommLog.i(mContext, TAG, "connected uuid=$connectedUuid")
                 changeUIConnectionState("connecting")
 
                 startPacketReader(session, engine, finder)
@@ -922,6 +942,7 @@ object RfcommController {
                     )
                 }
             } catch (e: IOException) {
+                ensureActive()
                 Log.e(TAG, "RFCOMM connect failed", e)
                 changeUIConnectionState("error")
                 scheduleReconnect("connect failed")
@@ -1586,6 +1607,7 @@ object RfcommController {
     }
 
     fun setTransparencyVocalEnhancement(enabled: Boolean) {
+        if (currentCapabilities().basicAncOnly) return
         Log.d(TAG, "setTransparencyVocalEnhancement: $enabled")
         currentTransparencyVocalEnhancement = enabled
         changeUITransparencyVocalEnhancementStatus(enabled)
@@ -1797,26 +1819,9 @@ object RfcommController {
     private fun Int.floorMod(divisor: Int): Int = ((this % divisor) + divisor) % divisor
 
     fun setANCMode(mode: Int) {
+        val packet = currentCapabilities().ancModePacket(mode) ?: return
         Log.d(TAG, "setANCMode: $mode")
         currentAnc = mode
-        var packet = when (mode) {
-            1 -> Enums.ANC_OFF
-            2 -> Enums.ANC_NOISE_CANCEL
-            3 -> Enums.ANC_TRANSPARENCY
-            4 -> Enums.ANC_ADAPTIVE
-            5 -> Enums.ANC_NOISE_CANCEL_SMART
-            6 -> Enums.ANC_NOISE_CANCEL_LIGHT
-            7 -> Enums.ANC_NOISE_CANCEL_MEDIUM
-            8 -> Enums.ANC_NOISE_CANCEL_DEEP
-            else -> return
-        }
-        if (currentCapabilities().ancImplementation == AncImplementation.COMPATIBLE) {
-            packet = when (mode) {
-                1 -> Enums.ANC_NOISE_CANCEL
-                2 -> Enums.ANC_OFF
-                else -> packet
-            }
-        }
         changeUIAncStatus(mode)
         CoroutineScope(Dispatchers.IO).launch {
             sendPacketSafe(packet, "anc control")

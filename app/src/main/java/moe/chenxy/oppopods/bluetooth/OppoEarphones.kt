@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.util.Log
+import moe.chenxy.oppopods.pods.DeviceModelRegistry
 
 internal val earphoneProfiles = listOf(
     BluetoothProfile.A2DP,
@@ -16,6 +17,12 @@ internal val earphoneProfiles = listOf(
 internal fun isOppoEarphoneName(name: String?): Boolean =
     name?.contains("oppo", ignoreCase = true) == true ||
         name?.startsWith("Enco ", ignoreCase = true) == true
+
+internal fun isManagedEarphoneName(context: Context?, name: String?): Boolean {
+    if (isOppoEarphoneName(name)) return true
+    if (context == null || name.isNullOrBlank()) return false
+    return DeviceModelRegistry.byDeviceName(context, name)?.preferredRfcommUuid != null
+}
 
 @SuppressLint("MissingPermission")
 internal fun queryConnectedEarphones(

@@ -4,10 +4,12 @@ import android.content.Context
 import moe.chenxy.oppopods.BuildConfig
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 /** Loads the bundled official model table and resolves models without substring matching. */
 object DeviceModelRegistry {
     private const val ASSET_NAME = "device_models.json"
+    private const val ONEPLUS_BUDS_ACE_ID = "062814"
     private const val EQ_MODE_NAMES_ASSET_NAME = "eq_mode_names.json"
     private const val EQ_MODE_NAMES_EN_ASSET_NAME = "eq_mode_names.en.json"
 
@@ -88,6 +90,13 @@ object DeviceModelRegistry {
     }
 
     internal fun parse(entry: JSONObject): ModelCapabilities {
+        val modelId = entry.optString("id")
+        val isOnePlusBudsAce = modelId.equals(ONEPLUS_BUDS_ACE_ID, ignoreCase = true)
+        val preferredRfcommUuid = if (isOnePlusBudsAce && entry.optBoolean("supportSpp")) {
+            runCatching { UUID.fromString(entry.optString("uuid")) }.getOrNull()
+        } else {
+            null
+        }
         val function = entry.optJSONObject("function")
         val spatialTypes = function?.optJSONArray("spatialTypes")?.let { array ->
             (0 until array.length()).map { array.optInt(it) }.distinct()
@@ -98,7 +107,7 @@ object DeviceModelRegistry {
             (gameSoundList.optJSONObject(it)?.optInt("type") ?: 0) != 0
         }
         return ModelCapabilities(
-            modelId = entry.optString("id"),
+            modelId = modelId,
             modelName = entry.optString("name"),
             adaptiveSupported = hasTopLevelAncMode(ancModes, 6, 10),
             spatialAudioSupported = spatialTypes.contains(SpatialAudioMode.HEAD_TRACKING),
@@ -127,6 +136,8 @@ object DeviceModelRegistry {
             hiResSupported = flagOn(function, "highToneQuality") || flagOn(function, "highAudio"),
             hiResLossless = (function?.optInt("highToneQuality", 0) ?: 0) == 2,
             spatialHiResMutex = flagOn(function, "spatialHiResMutex"),
+            preferredRfcommUuid = preferredRfcommUuid,
+            basicAncOnly = isOnePlusBudsAce,
         )
     }
 
@@ -234,4 +245,6 @@ data class ModelCapabilities(
     val spatialHiResMutex: Boolean = false,
     val findEarbudsSupported: Boolean = false,
     val gestures: GestureCapability = GestureCapability(),
+    val preferredRfcommUuid: UUID? = null,
+    val basicAncOnly: Boolean = false,
 )

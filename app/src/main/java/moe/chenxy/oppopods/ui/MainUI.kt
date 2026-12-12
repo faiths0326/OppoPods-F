@@ -53,7 +53,7 @@ import moe.chenxy.oppopods.R
 import moe.chenxy.oppopods.bluetooth.EarphoneAddresses
 import moe.chenxy.oppopods.bluetooth.earphoneProfiles
 import moe.chenxy.oppopods.bluetooth.isLeAudioOnly
-import moe.chenxy.oppopods.bluetooth.isOppoEarphoneName
+import moe.chenxy.oppopods.bluetooth.isManagedEarphoneName
 import moe.chenxy.oppopods.bluetooth.queryConnectedEarphones
 import moe.chenxy.oppopods.config.ConfigManager
 import moe.chenxy.oppopods.config.NotificationPopupBottom
@@ -281,7 +281,7 @@ fun MainUI(
     fun refreshKnownAddressRoles() {
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return
         val bonded = runCatching { adapter.bondedDevices }.getOrDefault(emptySet())
-        val historical = earphonePrefs.value.filter { isOppoEarphoneName(it.name) }.mapNotNull {
+        val historical = earphonePrefs.value.filter { isManagedEarphoneName(context, it.name) }.mapNotNull {
             runCatching { adapter.getRemoteDevice(it.address) }.getOrNull()
         }
         val known = (bonded + historical).distinctBy { it.address }
@@ -301,7 +301,7 @@ fun MainUI(
         }
         val address = earphoneAddresses.controlAddress(device.address) ?: return
         val name = runCatching { device.name }.getOrNull() ?: return
-        if (isOppoEarphoneName(name) && earphonePrefs.value.none { earphoneAddresses.same(it.address, address) }) {
+        if (isManagedEarphoneName(context, name) && earphonePrefs.value.none { earphoneAddresses.same(it.address, address) }) {
             earphonePrefs.value = PodImagePrefs.upsertConnected(prefs, xposedService, address, name)
         }
     }
@@ -983,6 +983,7 @@ fun MainUI(
                 spatialAudioSupported = displayCapabilities.spatialAudioSupported,
                 spatialSoundSupported = displayCapabilities.spatialSoundSwitchSupported,
                 adaptiveModeEnabled = displayCapabilities.adaptiveSupported,
+                ancSubModesEnabled = !displayCapabilities.basicAncOnly,
                 earphonePrefs = visibleEarphones,
                 earphoneAddresses = earphoneAddresses,
                 waitingForAddresses = waitingForAddresses && bluetoothState.enabled,

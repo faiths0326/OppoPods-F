@@ -1,6 +1,7 @@
 package moe.chenxy.oppopods.pods
 
 import android.content.Context
+import java.util.UUID
 
 data class DeviceCapabilities(
     val adaptiveSupported: Boolean,
@@ -22,6 +23,8 @@ data class DeviceCapabilities(
     val calibration: CalibrationCapability = CalibrationCapability(),
     val findEarbudsSupported: Boolean = false,
     val gestures: GestureCapability = GestureCapability(),
+    val preferredRfcommUuid: UUID? = null,
+    val basicAncOnly: Boolean = false,
 )
 
 @kotlinx.serialization.Serializable
@@ -58,6 +61,11 @@ fun detectDeviceCapabilities(
         DeviceModelRegistry.byProductId(it, productId)
             ?: DeviceModelRegistry.byDeviceName(it, deviceName)
     }
+    return detected.toDeviceCapabilities()
+}
+
+internal fun ModelCapabilities?.toDeviceCapabilities(): DeviceCapabilities {
+    val detected = this
     return DeviceCapabilities(
         adaptiveSupported = detected?.adaptiveSupported == true,
         spatialAudioSupported = detected?.spatialAudioSupported == true,
@@ -80,5 +88,31 @@ fun detectDeviceCapabilities(
         calibration = detected?.calibration ?: CalibrationCapability(),
         findEarbudsSupported = detected?.findEarbudsSupported == true,
         gestures = detected?.gestures ?: GestureCapability(),
+        preferredRfcommUuid = detected?.preferredRfcommUuid,
+        basicAncOnly = detected?.basicAncOnly == true,
     )
+}
+
+internal fun DeviceCapabilities.ancModePacket(mode: Int): ByteArray? {
+    if (basicAncOnly && mode !in 1..3) return null
+    val wireMode = if (ancImplementation == AncImplementation.COMPATIBLE) {
+        when (mode) {
+            1 -> 2
+            2 -> 1
+            else -> mode
+        }
+    } else {
+        mode
+    }
+    return when (wireMode) {
+        1 -> Enums.ANC_OFF
+        2 -> Enums.ANC_NOISE_CANCEL
+        3 -> Enums.ANC_TRANSPARENCY
+        4 -> Enums.ANC_ADAPTIVE
+        5 -> Enums.ANC_NOISE_CANCEL_SMART
+        6 -> Enums.ANC_NOISE_CANCEL_LIGHT
+        7 -> Enums.ANC_NOISE_CANCEL_MEDIUM
+        8 -> Enums.ANC_NOISE_CANCEL_DEEP
+        else -> null
+    }
 }

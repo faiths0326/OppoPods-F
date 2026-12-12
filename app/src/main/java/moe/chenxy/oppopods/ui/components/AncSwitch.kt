@@ -56,6 +56,7 @@ fun AncSwitch(
     transparencyVocalEnhancement: Boolean = false,
     onTransparencyVocalEnhancementChange: ((Boolean) -> Unit)? = null,
     enabled: Boolean = true,
+    ancSubModesEnabled: Boolean = true,
 ) {
     val verticalPadding = if (compact) 8.dp else 16.dp
     Column(
@@ -112,7 +113,7 @@ fun AncSwitch(
             )
         }
 
-        if (ancStatus.isNoiseCancellation()) {
+        if (ancSubModesEnabled && ancStatus.isNoiseCancellation()) {
             val modes = listOf(
                 NoiseControlMode.NOISE_CANCELLATION_SMART,
                 NoiseControlMode.NOISE_CANCELLATION_LIGHT,
@@ -144,7 +145,9 @@ fun AncSwitch(
             )
         }
 
-        if (ancStatus == NoiseControlMode.TRANSPARENCY && onTransparencyVocalEnhancementChange != null) {
+        if (ancSubModesEnabled && ancStatus == NoiseControlMode.TRANSPARENCY &&
+            onTransparencyVocalEnhancementChange != null
+        ) {
             val tabs = listOf(
                 stringResource(R.string.transparency_title),
                 stringResource(R.string.transparency_vocal_enhancement)

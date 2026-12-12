@@ -8,6 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.util.UUID
 
 class DeviceCapabilitiesTest {
     private val assets = File("src/main/assets")
@@ -27,6 +28,50 @@ class DeviceCapabilitiesTest {
         assertTrue(capabilities("OPPO Enco Free4（丹拿版）").adaptiveSupported)
         assertTrue(capabilities("OPPO Enco X3").spatialAudioSupported)
         assertTrue(capabilities("OPPO Enco Air5").spatialSoundSwitchSupported)
+    }
+
+    @Test
+    fun `first Buds Ace uses its catalog UUID and existing equalizer capabilities`() {
+        assertEquals(1, entries.count { it.optString("id") == "062814" })
+        val ace = capabilities("oneplus buds ace").toDeviceCapabilities()
+        assertEquals(UUID.fromString("00001107-D102-11E1-9B23-00025B00A5A5"), ace.preferredRfcommUuid)
+        assertTrue(ace.basicAncOnly)
+        assertFalse(ace.adaptiveSupported)
+        assertFalse(ace.hiResSupported)
+        assertFalse(ace.spatialAudioSupported)
+        assertFalse(ace.spatialSoundSwitchSupported)
+        assertTrue(ace.customEqSupported)
+        assertEquals(2, ace.customEqMaxPresets)
+        assertEquals(mapOf(0 to 11, 1 to 12, 2 to 13), ace.eqPresets.associate { it.id to it.modeType })
+
+        for (name in listOf("OnePlus Buds Ace 2", "OnePlus Buds Ace 3", "OPPO Enco Free4", "OPPO Enco Air4s")) {
+            val other = capabilities(name).toDeviceCapabilities()
+            assertNull(other.preferredRfcommUuid)
+            assertFalse(other.basicAncOnly)
+        }
+        assertNull(DeviceModelRegistry.findByName(entries, "Buds Ace"))
+    }
+
+    @Test
+    fun `first Buds Ace sends and reads its three ANC modes`() {
+        val ace = capabilities("OnePlus Buds Ace").toDeviceCapabilities()
+        assertEquals(AncImplementation.COMPATIBLE, ace.ancImplementation)
+        val modes = listOf(
+            Triple(1, 0x02, NoiseControlMode.OFF),
+            Triple(2, 0x01, NoiseControlMode.NOISE_CANCELLATION),
+            Triple(3, 0x04, NoiseControlMode.TRANSPARENCY),
+        )
+        for ((selection, mask, mode) in modes) {
+            val payload = byteArrayOf(0x01, 0x01, mask.toByte())
+            assertArrayEquals(OppoPackets.buildPacket(Cmd.SET_ANC, payload = payload), ace.ancModePacket(selection))
+            val reply = OppoPackets.buildPacket(Cmd.ANC_MODE_RESPONSE, payload = byteArrayOf(0) + payload)
+            assertEquals(mode, AncModeParser.parse(reply, ace.ancImplementation))
+        }
+        for (selection in 4..8) assertNull(ace.ancModePacket(selection))
+        val x4 = capabilities("OPPO Enco X4").toDeviceCapabilities()
+        assertArrayEquals(Enums.ANC_OFF, x4.ancModePacket(1))
+        assertArrayEquals(Enums.ANC_NOISE_CANCEL, x4.ancModePacket(2))
+        assertArrayEquals(Enums.ANC_ADAPTIVE, x4.ancModePacket(4))
     }
 
     @Test

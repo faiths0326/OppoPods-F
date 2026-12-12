@@ -43,7 +43,7 @@ import androidx.compose.ui.unit.Dp
 import moe.chenxy.oppopods.R
 import moe.chenxy.oppopods.bluetooth.EarphoneAddresses
 import moe.chenxy.oppopods.bluetooth.isLeAudioOnly
-import moe.chenxy.oppopods.bluetooth.isOppoEarphoneName
+import moe.chenxy.oppopods.bluetooth.isManagedEarphoneName
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import moe.chenxy.oppopods.ui.components.AppearanceCard
 import top.yukonga.miuix.kmp.basic.Icon
@@ -126,7 +126,7 @@ internal fun DevicePickerPage(
     val pairedDevices = remember(hasPermission, bluetoothEnabled, bluetoothRefreshToken, earphoneAddresses) {
         val bonded = adapter?.takeIf { bluetoothEnabled }?.bondedDevices.orEmpty()
         earphoneAddresses.controlDevices(bonded.filterNot { it.isLeAudioOnly() }) { it.address }
-            .sortedByDescending { isOppoEarphoneName(it.name) }
+            .sortedByDescending { isManagedEarphoneName(context, it.name) }
     }
 
     LazyColumn(

@@ -411,6 +411,7 @@ private fun PopupContent(window: Window, onMore: () -> Unit, onDone: () -> Unit)
                                 onMore = onMore,
                                 onDone = visibility::dismiss,
                                 adaptiveModeEnabled = capabilities.adaptiveSupported,
+                                ancSubModesEnabled = !capabilities.basicAncOnly,
                                 card = card,
                                 button = button,
                                 bottomArea = bottomArea,
@@ -425,6 +426,7 @@ private fun PopupContent(window: Window, onMore: () -> Unit, onDone: () -> Unit)
                                 onMore = onMore,
                                 onDone = visibility::dismiss,
                                 adaptiveModeEnabled = capabilities.adaptiveSupported,
+                                ancSubModesEnabled = !capabilities.basicAncOnly,
                                 card = card,
                                 button = button,
                                 bottomArea = bottomArea,
@@ -485,6 +487,7 @@ private fun PortraitPopupBody(
     onMore: () -> Unit,
     onDone: () -> Unit,
     adaptiveModeEnabled: Boolean,
+    ancSubModesEnabled: Boolean,
     card: Modifier,
     button: Modifier,
     bottomArea: (@Composable (Modifier) -> Unit)?,
@@ -502,6 +505,7 @@ private fun PortraitPopupBody(
                 ancStatus = ancMode,
                 onAncModeChange = onAncModeChange,
                 adaptiveModeEnabled = adaptiveModeEnabled,
+                ancSubModesEnabled = ancSubModesEnabled,
                 transparencyVocalEnhancement = transparencyVocalEnhancement,
                 onTransparencyVocalEnhancementChange = onTransparencyVocalEnhancementChange
             )
@@ -539,6 +543,7 @@ private fun LandscapePopupBody(
     onMore: () -> Unit,
     onDone: () -> Unit,
     adaptiveModeEnabled: Boolean,
+    ancSubModesEnabled: Boolean,
     card: Modifier,
     button: Modifier,
     bottomArea: (@Composable (Modifier) -> Unit)?,
@@ -570,6 +575,7 @@ private fun LandscapePopupBody(
                     onAncModeChange = onAncModeChange,
                     compact = true,
                     adaptiveModeEnabled = adaptiveModeEnabled,
+                    ancSubModesEnabled = ancSubModesEnabled,
                     transparencyVocalEnhancement = transparencyVocalEnhancement,
                     onTransparencyVocalEnhancementChange = onTransparencyVocalEnhancementChange
                 )

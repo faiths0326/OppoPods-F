@@ -19,7 +19,7 @@ import moe.chenxy.oppopods.BuildConfig
 import moe.chenxy.oppopods.bluetooth.EarphoneAddresses
 import moe.chenxy.oppopods.bluetooth.earphoneProfiles
 import moe.chenxy.oppopods.bluetooth.isLeAudioOnly
-import moe.chenxy.oppopods.bluetooth.isOppoEarphoneName
+import moe.chenxy.oppopods.bluetooth.isManagedEarphoneName
 import moe.chenxy.oppopods.bluetooth.queryConnectedEarphones
 import moe.chenxy.oppopods.config.ConfigManager
 import moe.chenxy.oppopods.hook.leaudio.LeAudioAddressLookup
@@ -471,12 +471,12 @@ object HeadsetStateDispatcher : HookContext() {
         return asDeviceList(invokeQuiet(leAudioService(), "getConnectedDevices")).any { isOppoPod(it, context) }
     }
 
-    fun isOppoPod(device: BluetoothDevice): Boolean = isOppoPod(device, null)
+    fun isOppoPod(device: BluetoothDevice): Boolean = isOppoPod(device, activeAdapterService())
 
     fun isOppoPod(device: BluetoothDevice, context: Context?): Boolean {
-        if (hasOppoName(device)) return true
+        if (hasManagedName(device, context)) return true
         val siblings = resolvePodSiblings(device, context)
-        if (siblings.any(::hasOppoName)) return true
+        if (siblings.any { it != device && hasManagedName(it, context) }) return true
         val selected = ConfigManager.current().leAudio.deviceAddresses
         if (selected.isNotEmpty()) {
             val (knownGroups, _) = loadPersistedLeGroups(context)
@@ -488,8 +488,8 @@ object HeadsetStateDispatcher : HookContext() {
         return false
     }
 
-    private fun hasOppoName(device: BluetoothDevice): Boolean {
-        val name = runCatching { device.name ?: device.alias }.getOrNull() ?: return false
-        return isOppoEarphoneName(name)
+    private fun hasManagedName(device: BluetoothDevice, context: Context?): Boolean {
+        val name = runCatching { device.name ?: device.alias }.getOrNull()
+        return isManagedEarphoneName(context, name)
     }
 }
